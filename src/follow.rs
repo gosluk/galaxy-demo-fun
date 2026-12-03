@@ -63,39 +63,52 @@ impl MassReadback {
     }
 }
 
-pub fn fit(particles: &[Particle], axes: [[f32; 3]; 3], viewport: [f32; 2]) -> [f32; 3] {
-    let mass: Vec<_> = particles.iter().map(|p| p.position_mass)
-        .filter(|p| p[3] > 0.0 && p.iter().all(|v| v.is_finite()))
-        .collect();
-    if mass.is_empty() {
-        return [0.0, 0.0, -3.65];
+pub struct Framing {
+    pub center: [f32; 3],
+    inliers: Vec<[f32; 4]>,
+}
+
+impl Framing {
+    pub fn from_mass(particles: &[Particle]) -> Option<Self> {
+        let mass: Vec<_> = particles.iter().map(|p| p.position_mass)
+            .filter(|p| p[3] > 0.0 && p.iter().all(|v| v.is_finite()))
+            .collect();
+        if mass.is_empty() {
+            return None;
+        }
+
+        // Use a weighted median to select the main body before taking its center
+        // of mass. A very distant particle cannot move the selection itself.
+        let median = std::array::from_fn(|axis| {
+            percentile(mass.iter().map(|p| (p[axis], p[3])), 0.50)
+        });
+        let cutoff = percentile(mass.iter().map(|p| (radius_squared(*p, median), p[3])), 0.96);
+        let inliers: Vec<_> = mass.into_iter()
+            .filter(|p| radius_squared(*p, median) <= cutoff)
+            .collect();
+        let weight: f32 = inliers.iter().map(|p| p[3]).sum();
+        let center = std::array::from_fn::<_, 3, _>(|axis|
+            inliers.iter().map(|p| p[axis] * p[3]).sum::<f32>() / weight
+        );
+        Some(Self { center, inliers })
     }
 
-    // Use a weighted median to select the main body before taking its center
-    // of mass. A very distant particle cannot move the selection itself.
-    let median = std::array::from_fn(|axis| {
-        percentile(mass.iter().map(|p| (p[axis], p[3])), 0.50)
-    });
-    let cutoff = percentile(mass.iter().map(|p| (radius_squared(*p, median), p[3])), 0.96);
-    let inliers: Vec<_> = mass.into_iter()
-        .filter(|p| radius_squared(*p, median) <= cutoff)
-        .collect();
-    let weight: f32 = inliers.iter().map(|p| p[3]).sum();
-    let center = std::array::from_fn::<_, 3, _>(|axis|
-        inliers.iter().map(|p| p[axis] * p[3]).sum::<f32>() / weight
-    );
+    pub fn distance(&self, axes: [[f32; 3]; 3], viewport: [f32; 2]) -> f32 {
+        let [right, down, forward] = axes;
+        let [width, height] = viewport;
+        let focal = 1160.0 * (width / 960.0).min(height / 640.0);
+        self.inliers.iter().map(|p| {
+            let offset = std::array::from_fn(|i| p[i] - self.center[i]);
+            let horizontal = dot(offset, right).abs() * focal / (width * 0.83);
+            let vertical = dot(offset, down).abs() * focal / (height * 0.83);
+            horizontal.max(vertical).max(0.12) - dot(offset, forward)
+        }).fold(0.85_f32, f32::max)
+    }
 
-    let [right, down, forward] = axes;
-    let [width, height] = viewport;
-    let focal = 1160.0 * (width / 960.0).min(height / 640.0);
-    let distance = inliers.iter().map(|p| {
-        let offset = std::array::from_fn(|i| p[i] - center[i]);
-        let horizontal = dot(offset, right).abs() * focal / (width * 0.83);
-        let vertical = dot(offset, down).abs() * focal / (height * 0.83);
-        horizontal.max(vertical).max(0.12) - dot(offset, forward)
-    }).fold(0.85_f32, f32::max);
-
-    std::array::from_fn(|i| center[i] - forward[i] * distance)
+    pub fn position(&self, axes: [[f32; 3]; 3], viewport: [f32; 2]) -> [f32; 3] {
+        let distance = self.distance(axes, viewport);
+        std::array::from_fn(|i| self.center[i] - axes[2][i] * distance)
+    }
 }
 
 fn percentile(values: impl Iterator<Item = (f32, f32)>, fraction: f32) -> f32 {

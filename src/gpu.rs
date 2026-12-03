@@ -154,7 +154,7 @@ impl Renderer {
 
     pub fn render(
         &mut self, time: f32, yaw: f32, pitch: f32, [x, y, z]: [f32; 3],
-        multiplier: f32, following: bool,
+        multiplier: f32, tracking_mass: bool,
     ) -> Result<(), Box<dyn Error>> {
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
@@ -165,7 +165,7 @@ impl Renderer {
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let (prediction, limited) = self.simulation.advance(&mut encoder, time, multiplier);
-        let sample_requested = following && self.follow.copy_if_due(&mut encoder, self.simulation.current_mass(), time);
+        let sample_requested = tracking_mass && self.follow.copy_if_due(&mut encoder, self.simulation.current_mass(), time);
         let params = Params {
             yaw, pitch, prediction, star_count: self.star_count,
             viewport: self.viewport(),
