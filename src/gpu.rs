@@ -1,4 +1,9 @@
-use crate::{galaxy::InitialScene, simulation::Simulation};
+use crate::{
+    follow::MassReadback,
+    galaxy::InitialScene,
+    hud::Hud,
+    simulation::{Particle, Simulation},
+};
 use std::{error::Error, sync::Arc};
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
@@ -22,6 +27,7 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     star_pipeline: wgpu::RenderPipeline,
     simulation: Simulation,
+    follow: MassReadback,
     star_count: u32,
     tone_pipeline: wgpu::RenderPipeline,
     stars_group: wgpu::BindGroup,
@@ -29,6 +35,7 @@ pub struct Renderer {
     tone_group: wgpu::BindGroup,
     light: wgpu::TextureView,
     params: wgpu::Buffer,
+    hud: wgpu::Buffer,
     count: u32,
 }
 
@@ -57,6 +64,7 @@ impl Renderer {
         };
         surface.configure(&device, &config);
         let simulation = Simulation::new(&device, scene);
+        let follow = MassReadback::new(&device, &scene.mass);
         let star_count = scene.stars.len() as u32;
         let star_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Star colors and sky directions"),
@@ -83,18 +91,25 @@ impl Renderer {
             wgpu::BindGroupEntry { binding: 2, resource: simulation.stars.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: simulation.sparks.lights.as_entire_binding() },
         ] });
+        let hud = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Time multiplier overlay"),
+            size: std::mem::size_of::<Hud>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let tone_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Tone mapping input"), entries: &[
             wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
         ] });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Stars"), source: wgpu::ShaderSource::Wgsl(include_str!("stars.wgsl").into()) });
         let tone_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Tone mapping"), source: wgpu::ShaderSource::Wgsl(include_str!("tonemap.wgsl").into()) });
         let star_pipeline = Self::pipeline(&device, &shader, &stars_layout, wgpu::TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE }));
         let tone_pipeline = Self::pipeline(&device, &tone_shader, &tone_layout, format, None);
-        let (light, tone_group) = Self::light_target(&device, &config, &tone_layout);
+        let (light, tone_group) = Self::light_target(&device, &config, &tone_layout, &hud);
         let count = scene.appearance.len() as u32 + simulation.sparks.count;
         Ok(Self {
-            surface, device, queue, config, star_pipeline, simulation, star_count,
-            tone_pipeline, stars_group, tone_layout, tone_group, light, params,
+            surface, device, queue, config, star_pipeline, simulation, follow, star_count,
+            tone_pipeline, stars_group, tone_layout, tone_group, light, params, hud,
             count,
         })
     }
@@ -107,23 +122,40 @@ impl Renderer {
             primitive: wgpu::PrimitiveState::default(), depth_stencil: None, multisample: wgpu::MultisampleState::default(), multiview: None,
         })
     }
-    fn light_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, layout: &wgpu::BindGroupLayout) -> (wgpu::TextureView, wgpu::BindGroup) {
+    fn light_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, layout: &wgpu::BindGroupLayout, hud: &wgpu::Buffer) -> (wgpu::TextureView, wgpu::BindGroup) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("HDR starlight"), size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
             dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }] });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout, entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: hud.as_entire_binding() },
+            ],
+        });
         (view, group)
     }
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         if size.width == 0 || size.height == 0 { return; }
         self.config.width = size.width; self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
-        (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout);
+        (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout, &self.hud);
     }
-    pub fn render(&mut self, time: f32, yaw: f32, pitch: f32, [x, y, z]: [f32; 3]) -> Result<(), Box<dyn Error>> {
+
+    pub fn viewport(&self) -> [f32; 2] {
+        [self.config.width as f32, self.config.height as f32]
+    }
+
+    pub fn follow_mass(&mut self, time: f32) -> Option<&[Particle]> {
+        self.follow.latest(&self.device, time)
+    }
+
+    pub fn render(
+        &mut self, time: f32, yaw: f32, pitch: f32, [x, y, z]: [f32; 3],
+        multiplier: f32, following: bool,
+    ) -> Result<(), Box<dyn Error>> {
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => { self.surface.configure(&self.device, &self.config); return Ok(()); }
@@ -132,13 +164,16 @@ impl Renderer {
         };
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let prediction = self.simulation.advance(&mut encoder, time);
+        let (prediction, limited) = self.simulation.advance(&mut encoder, time, multiplier);
+        let sample_requested = following && self.follow.copy_if_due(&mut encoder, self.simulation.current_mass(), time);
         let params = Params {
             yaw, pitch, prediction, star_count: self.star_count,
-            viewport: [self.config.width as f32, self.config.height as f32],
+            viewport: self.viewport(),
             pad: [0.0; 2], camera: [x, y, z, 0.0],
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        let hud = Hud::new([self.config.width, self.config.height], multiplier, limited);
+        self.queue.write_buffer(&self.hud, 0, bytemuck::bytes_of(&hud));
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.light, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
             pass.set_pipeline(&self.star_pipeline); pass.set_bind_group(0, &self.stars_group, &[]); pass.draw(0..6, 0..self.count);
@@ -147,6 +182,11 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Tone mapping"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
             pass.set_pipeline(&self.tone_pipeline); pass.set_bind_group(0, &self.tone_group, &[]); pass.draw(0..3, 0..1);
         }
-        self.queue.submit(Some(encoder.finish())); output.present(); Ok(())
+        self.queue.submit(Some(encoder.finish()));
+        if sample_requested {
+            self.follow.map(time);
+        }
+        output.present();
+        Ok(())
     }
 }

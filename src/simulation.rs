@@ -5,6 +5,7 @@ use crate::sparks::Sparks;
 
 const DT: f64 = 1.0 / 30.0;
 const PLAYBACK_RATE: f64 = 0.48;
+const MAX_STEP_BUDGET: u32 = 512;
 const GRID_SIZE: u32 = 33;
 const WORKGROUP: u32 = 128;
 pub const SOFTENING: f32 = 0.22;
@@ -41,11 +42,13 @@ pub struct Simulation {
     field_pipeline: wgpu::ComputePipeline,
     star_pipeline: wgpu::ComputePipeline,
     groups: [wgpu::BindGroup; 2],
+    mass: [wgpu::Buffer; 2],
     mass_count: u32,
     star_count: u32,
     mass_read: usize,
     last_time: Option<f32>,
     remainder: f64,
+    step_budget: u32,
 }
 
 impl Simulation {
@@ -68,8 +71,8 @@ impl Simulation {
             })
         };
         let mass = [
-            particle_buffer("Live mass A", &scene.mass, wgpu::BufferUsages::empty()),
-            particle_buffer("Live mass B", &scene.mass, wgpu::BufferUsages::empty()),
+            particle_buffer("Live mass A", &scene.mass, wgpu::BufferUsages::COPY_SRC),
+            particle_buffer("Live mass B", &scene.mass, wgpu::BufferUsages::COPY_SRC),
         ];
         let stars = particle_buffer("Stellar tracers", &scene.stars, wgpu::BufferUsages::COPY_SRC);
         let field = device.create_buffer(&wgpu::BufferDescriptor {
@@ -121,20 +124,34 @@ impl Simulation {
         let sparks = Sparks::new(device, &stars, star_count, DT as f32);
         Self {
             stars, sparks, mass_pipeline: pipeline("update_mass"), field_pipeline: pipeline("sample_field"),
-            star_pipeline: pipeline("update_stars"), groups, mass_count, star_count,
-            mass_read: 0, last_time: None, remainder: 0.0,
+            star_pipeline: pipeline("update_stars"), groups, mass, mass_count, star_count,
+            mass_read: 0, last_time: None, remainder: 0.0, step_budget: 2,
         }
     }
 
-    pub fn advance(&mut self, encoder: &mut wgpu::CommandEncoder, time: f32) -> f32 {
+    pub fn current_mass(&self) -> &wgpu::Buffer {
+        &self.mass[self.mass_read]
+    }
+
+    pub fn advance(&mut self, encoder: &mut wgpu::CommandEncoder, time: f32, multiplier: f32) -> (f32, bool) {
         let elapsed = self.last_time.replace(time).map_or(0.0, |previous| (time - previous).max(0.0));
-        self.remainder += (f64::from(elapsed) * PLAYBACK_RATE).min(2.0 * DT);
+        let requested = f64::from(elapsed) * PLAYBACK_RATE * f64::from(multiplier);
+        if elapsed > 0.040 {
+            self.step_budget = (self.step_budget * 3 / 4).max(2);
+        } else if elapsed < 0.024 && requested > f64::from(self.step_budget) * DT {
+            self.step_budget = (self.step_budget + 1).min(MAX_STEP_BUDGET);
+        }
+        // Keep the physics step fixed and discard excess catch-up time if the
+        // adapter cannot sustain the requested speed.
+        let budget = f64::from(self.step_budget) * DT;
+        let limited = requested > budget;
+        self.remainder += requested.min(budget);
         while self.remainder >= DT {
             self.step(encoder);
             self.remainder -= DT;
         }
         // Advance the displayed position smoothly between fixed physics steps.
-        self.remainder as f32
+        (self.remainder as f32, limited)
     }
 
     fn step(&mut self, encoder: &mut wgpu::CommandEncoder) {

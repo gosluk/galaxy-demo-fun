@@ -1,17 +1,20 @@
-use crate::galaxy::InitialScene;
+use crate::{follow, galaxy::InitialScene};
 use crate::gpu::Renderer;
 use std::{error::Error, sync::Arc, time::Instant};
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{EventLoop, EventLoopWindowTarget},
-    keyboard::{KeyCode, PhysicalKey},
+    keyboard::{Key, KeyCode, PhysicalKey},
     window::{Fullscreen, Window, WindowBuilder},
 };
+
+const MAX_TIME_MULTIPLIER: f32 = (1_u32 << 16) as f32;
 
 struct Camera {
     yaw: f32,
     pitch: f32,
+    following: bool,
     position: [f32; 3],
     keys: [bool; 4],
     dragging: bool,
@@ -23,6 +26,7 @@ impl Camera {
         Self {
             yaw: 0.0,
             pitch: 0.0,
+            following: false,
             position: [0.0, 0.0, -3.65],
             keys: [false; 4],
             dragging: false,
@@ -40,17 +44,36 @@ impl Camera {
             MouseScrollDelta::LineDelta(_, y) => y,
             MouseScrollDelta::PixelDelta(pos) => (pos.y / 80.0) as f32,
         };
-        self.translate(0.0, 0.0, amount * 0.24);
+        if amount != 0.0 {
+            self.following = false;
+            self.translate(0.0, 0.0, amount * 0.24);
+        }
+    }
+
+    fn axes(&self) -> [[f32; 3]; 3] {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        [
+            [cos_yaw, 0.0, -sin_yaw],
+            [-sin_yaw * sin_pitch, cos_pitch, -cos_yaw * sin_pitch],
+            [sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch],
+        ]
     }
 
     fn translate(&mut self, right: f32, down: f32, forward: f32) {
-        // Convert movement in camera axes to a displacement in world coordinates.
-        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
-        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
-        let horizontal_depth = forward * cos_pitch - down * sin_pitch;
-        self.position[0] += right * cos_yaw + horizontal_depth * sin_yaw;
-        self.position[1] += down * cos_pitch + forward * sin_pitch;
-        self.position[2] += horizontal_depth * cos_yaw - right * sin_yaw;
+        let axes = self.axes();
+        for (axis, amount) in axes.iter().zip([right, down, forward]) {
+            for (coordinate, component) in self.position.iter_mut().zip(axis) {
+                *coordinate += amount * component;
+            }
+        }
+    }
+
+    fn ease_to(&mut self, target: [f32; 3], dt: f32) {
+        let blend = 1.0 - (-6.0 * dt).exp();
+        for (position, target) in self.position.iter_mut().zip(target) {
+            *position += (target - *position) * blend;
+        }
     }
 
     fn set_key(&mut self, key: KeyCode, pressed: bool) {
@@ -60,6 +83,9 @@ impl Camera {
             _ => return,
         };
         self.keys[index] = pressed;
+        if pressed {
+            self.following = false;
+        }
     }
 
     fn advance(&mut self, dt: f32) {
@@ -85,6 +111,7 @@ struct App {
     camera: Camera,
     started: Instant,
     last_frame: Instant,
+    time_multiplier: f32,
 }
 
 impl App {
@@ -96,7 +123,29 @@ impl App {
             .build(event_loop)?);
         let scene = InitialScene::new(impact);
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene))?;
-        Ok(Self { window, renderer, camera: Camera::new(), started: Instant::now(), last_frame: Instant::now() })
+        let now = Instant::now();
+        Ok(Self { window, renderer, camera: Camera::new(), started: now, last_frame: now, time_multiplier: 1.0 })
+    }
+
+    fn handle_key(&mut self, event: winit::event::KeyEvent) {
+        let pressed = event.state == ElementState::Pressed;
+        if let PhysicalKey::Code(code) = event.physical_key {
+            self.camera.set_key(code, pressed);
+        }
+        if !pressed || event.repeat { return; }
+        if event.physical_key == PhysicalKey::Code(KeyCode::KeyF) {
+            self.camera.following = !self.camera.following;
+            return;
+        }
+        let character = match &event.logical_key {
+            Key::Character(value) => value.as_str(),
+            _ => "",
+        };
+        if character == "+" || event.physical_key == PhysicalKey::Code(KeyCode::NumpadAdd) {
+            self.time_multiplier = (self.time_multiplier * 2.0).min(MAX_TIME_MULTIPLIER);
+        } else if character == "-" || event.physical_key == PhysicalKey::Code(KeyCode::NumpadSubtract) {
+            self.time_multiplier = (self.time_multiplier * 0.5).max(1.0);
+        }
     }
 
     fn handle_window_event(&mut self, event: WindowEvent, target: &EventLoopWindowTarget<()>) {
@@ -104,11 +153,7 @@ impl App {
             WindowEvent::CloseRequested => target.exit(),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => target.exit(),
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(key) = event.physical_key {
-                    self.camera.set_key(key, event.state == ElementState::Pressed);
-                }
-            }
+            WindowEvent::KeyboardInput { event, .. } => self.handle_key(event),
             WindowEvent::MouseWheel { delta, .. } => self.camera.scroll(delta),
             WindowEvent::Resized(size) => self.renderer.resize(size),
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => self.camera.set_dragging(state == ElementState::Pressed),
@@ -126,12 +171,23 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
-        self.camera.advance(dt);
+        let time = now.duration_since(self.started).as_secs_f32();
+        if self.camera.following {
+            let viewport = self.renderer.viewport();
+            if let Some(mass) = self.renderer.follow_mass(time) {
+                let target = follow::fit(mass, self.camera.axes(), viewport);
+                self.camera.ease_to(target, dt);
+            }
+        } else {
+            self.camera.advance(dt);
+        }
         if let Err(err) = self.renderer.render(
-            self.started.elapsed().as_secs_f32(),
+            time,
             self.camera.yaw,
             self.camera.pitch,
             self.camera.position,
+            self.time_multiplier,
+            self.camera.following,
         ) {
             eprintln!("Rendering failed: {err}");
             target.exit();
