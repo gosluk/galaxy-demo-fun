@@ -41,14 +41,8 @@ impl Renderer {
             let sx = WIDTH as f32 * 0.5 + x * perspective * 700.0;
             let sy = HEIGHT as f32 * 0.5 + vertical * perspective * 700.0;
             let twinkle = 0.8 + 0.2 * (time * 2.0 + star.phase).sin();
-            let brightness = star.brightness * twinkle * (0.65 + (1.0 - star.radius) * 0.7);
-            let core = (-star.radius * 6.0).exp();
-            let tint = [
-                star.tint[0] + (255.0 - star.tint[0]) * core,
-                star.tint[1] + (220.0 - star.tint[1]) * core,
-                star.tint[2] + (185.0 - star.tint[2]) * core,
-            ];
-            self.draw_star(sx, sy, tint, brightness);
+            let brightness = star.brightness * twinkle;
+            self.draw_star(sx, sy, star.tint, brightness);
         }
     }
 
