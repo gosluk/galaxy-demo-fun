@@ -1,146 +1,111 @@
-use std::f64::consts::TAU;
-use std::io::{self, IsTerminal, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use minifb::{Key, ScaleMode, Window, WindowOptions};
+use std::f32::consts::TAU;
+use std::time::Instant;
 
-static RUNNING: AtomicBool = AtomicBool::new(true);
-
-// Restore the terminal when Ctrl+C is pressed.
-extern "C" fn stop(_: i32) {
-    RUNNING.store(false, Ordering::Relaxed);
-}
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-}
-
-struct Screen;
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let _ = io::stdout().write_all(b"\x1b[0m\x1b[?25h\x1b[?1049l");
-        let _ = io::stdout().flush();
-    }
-}
+const WIDTH: usize = 960;
+const HEIGHT: usize = 640;
 
 struct Star {
-    radius: f64,
-    angle: f64,
-    height: f64,
-    brightness: f64,
-    color: u8,
+    radius: f32,
+    angle: f32,
+    height: f32,
+    brightness: f32,
+    tint: [f32; 3],
+    phase: f32,
 }
 
-// A fixed seed makes the galaxy stable between frames and runs.
-fn random(seed: &mut u64) -> f64 {
+fn random(seed: &mut u64) -> f32 {
     *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-    (*seed >> 32) as f64 / u32::MAX as f64
+    (*seed >> 32) as f32 / u32::MAX as f32
 }
 
-fn size() -> (usize, usize) {
-    let output = std::process::Command::new("stty").arg("size").output();
-    if let Ok(output) = output {
-        if let Ok(text) = String::from_utf8(output.stdout) {
-            let mut values = text.split_whitespace().filter_map(|v| v.parse::<usize>().ok());
-            if let (Some(rows), Some(cols)) = (values.next(), values.next()) {
-                return (cols.clamp(20, 240), rows.clamp(10, 100));
-            }
-        }
+fn add_pixel(buffer: &mut [u32], x: i32, y: i32, color: [f32; 3], strength: f32) {
+    if x < 0 || y < 0 || x >= WIDTH as i32 || y >= HEIGHT as i32 {
+        return;
     }
-    (80, 24)
+    let pixel = &mut buffer[y as usize * WIDTH + x as usize];
+    let r = ((*pixel >> 16) & 255) as f32 + color[0] * strength;
+    let g = ((*pixel >> 8) & 255) as f32 + color[1] * strength;
+    let b = (*pixel & 255) as f32 + color[2] * strength;
+    *pixel = ((r.min(255.0) as u32) << 16)
+        | ((g.min(255.0) as u32) << 8)
+        | b.min(255.0) as u32;
 }
 
-fn main() -> io::Result<()> {
-    if !io::stdout().is_terminal() {
-        eprintln!("Run this demo in a terminal that supports ANSI colors.");
-        return Ok(());
-    }
-    #[cfg(unix)]
-    unsafe { signal(2, stop); }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut window = Window::new(
+        "GALAXY // a little demoscene tribute — ESC to exit",
+        WIDTH,
+        HEIGHT,
+        WindowOptions {
+            resize: true,
+            scale_mode: ScaleMode::AspectRatioStretch,
+            ..WindowOptions::default()
+        },
+    )?;
+    window.set_target_fps(60);
 
     let mut seed = 0x1995_cafe_u64;
-    let stars: Vec<_> = (0..1600).map(|_| {
-        let r = random(&mut seed).sqrt();
-        let arm = (random(&mut seed) * 4.0).floor();
-        Star {
-            radius: r,
-            angle: arm * TAU / 4.0 + r * 5.0 + (random(&mut seed) - 0.5) * (0.3 + r * 1.1),
-            height: (random(&mut seed) - 0.5) * (0.05 + (1.0 - r) * 0.25),
-            brightness: random(&mut seed),
-            color: (random(&mut seed) * 4.0) as u8,
-        }
-    }).collect();
-
-    let mut stdout = io::stdout().lock();
-    write!(stdout, "\x1b[?1049h\x1b[?25l\x1b[2J")?;
-    stdout.flush()?;
-    let _screen = Screen;
-    let start = Instant::now();
-    let mut dimensions = size();
-    let mut frame = 0_u64;
-    while RUNNING.load(Ordering::Relaxed) {
-        let frame_start = Instant::now();
-        if frame % 30 == 0 { dimensions = size(); }
-        let (width, height) = dimensions;
-        let t = start.elapsed().as_secs_f64();
-        let mut pixels = vec![(0_u8, ' '); width * height];
-        for star in &stars {
-            let a = star.angle + t * (0.18 + 0.12 * (1.0 - star.radius));
-            let x = star.radius * a.cos();
-            let y = star.radius * a.sin();
-            // Tilt the disc towards the viewer and apply a little perspective.
-            let depth = y * 0.55 + star.height * 0.84;
-            let vertical = y * 0.48 - star.height * 0.88;
-            let perspective = 1.0 / (1.7 - depth * 0.45);
-            let scale = (height as f64 * 0.85).min(width as f64 * 0.37);
-            let sx = width as f64 / 2.0 + x * perspective * scale * 2.0;
-            let sy = height as f64 * 0.49 + vertical * perspective * scale;
-            if sx < 0.0 || sy < 1.0 || sx >= width as f64 || sy >= (height - 2) as f64 { continue; }
-            let twinkle = ((t * 2.0 + star.angle * 17.0).sin() + 1.0) * 0.5;
-            let light = (star.brightness * 0.65 + twinkle * 0.2 + (1.0 - star.radius) * 0.35).clamp(0.0, 1.0);
-            let level = (light * 5.0) as u8 + 1;
-            let glyph = match level { 1 => '.', 2 => '·', 3 => '*', 4 => '✦', _ => '✷' };
-            let index = sy as usize * width + sx as usize;
-            let color = if star.radius < 0.18 { 3 } else { star.color };
-            let value = level * 4 + color;
-            if value > pixels[index].0 { pixels[index] = (value, glyph); }
-        }
-        let mut out = String::with_capacity(width * height * 3);
-        out.push_str("\x1b[H");
-        let mut last = 255;
-        for row in 0..height {
-            for col in 0..width {
-                if row == height - 1 && col == width - 1 { break; }
-                let (value, glyph) = pixels[row * width + col];
-                if value != last {
-                    if value == 0 { out.push_str("\x1b[0m"); }
-                    else {
-                        let level = value / 4;
-                        let color = value % 4;
-                        let (r, g, b) = match color {
-                            0 => (55 + level * 25, 70 + level * 25, 130 + level * 20),
-                            1 => (95 + level * 25, 55 + level * 20, 130 + level * 20),
-                            2 => (55 + level * 25, 100 + level * 25, 140 + level * 18),
-                            _ => (130 + level * 20, 95 + level * 25, 70 + level * 25),
-                        };
-                        use std::fmt::Write as _;
-                        let _ = write!(out, "\x1b[38;2;{r};{g};{b}m");
-                    }
-                    last = value;
-                }
-                out.push(glyph);
+    let stars: Vec<Star> = (0..6500)
+        .map(|_| {
+            let radius = random(&mut seed).sqrt();
+            let arm = (random(&mut seed) * 4.0).floor();
+            let scatter = (random(&mut seed) - 0.5) * (0.30 + radius * 1.05);
+            let tint = match (random(&mut seed) * 4.0) as u8 {
+                0 => [110.0, 150.0, 255.0],
+                1 => [180.0, 120.0, 255.0],
+                2 => [110.0, 205.0, 255.0],
+                _ => [255.0, 205.0, 155.0],
+            };
+            Star {
+                radius,
+                angle: arm * TAU / 4.0 + radius * 5.5 + scatter,
+                height: (random(&mut seed) - 0.5) * (0.025 + (1.0 - radius) * 0.16),
+                brightness: 0.2 + random(&mut seed) * 0.8,
+                tint,
+                phase: random(&mut seed) * TAU,
             }
-            if row < height - 1 { out.push_str("\r\n"); }
+        })
+        .collect();
+    let background: Vec<(usize, usize, f32)> = (0..450)
+        .map(|_| {
+            (
+                (random(&mut seed) * (WIDTH - 1) as f32) as usize,
+                (random(&mut seed) * (HEIGHT - 1) as f32) as usize,
+                0.08 + random(&mut seed) * 0.32,
+            )
+        })
+        .collect();
+    let mut buffer = vec![0; WIDTH * HEIGHT];
+    let start = Instant::now();
+    while window.is_open() && !window.is_key_down(Key::Escape) {
+        let t = start.elapsed().as_secs_f32();
+        // A dark blue background with faint fixed stars provides depth.
+        buffer.fill(0x020310);
+        for &(x, y, brightness) in &background {
+            add_pixel(&mut buffer, x as i32, y as i32, [120.0, 150.0, 220.0], brightness);
         }
-        out.push_str("\x1b[0m\x1b[2;3H\x1b[38;2;130;120;190m G A L A X Y   / /   1 9 9 5 \x1b[0m");
-        let footer = format!("\x1b[{};3H\x1b[38;2;110;100;145m[ CTRL+C TO EXIT ]\x1b[0m", height - 1);
-        out.push_str(&footer);
-        stdout.write_all(out.as_bytes())?;
-        stdout.flush()?;
-        frame += 1;
-        thread::sleep(Duration::from_millis(33).saturating_sub(frame_start.elapsed()));
+        for star in &stars {
+            let angle = star.angle + t * 0.17;
+            let x = star.radius * angle.cos();
+            let y = star.radius * angle.sin();
+            // Tilt the galaxy disc and project it with a gentle perspective.
+            let depth = y * 0.7 + star.height * 0.7;
+            let vertical = y * 0.48 - star.height * 0.88;
+            let perspective = 1.0 / (1.8 - depth * 0.4);
+            let sx = (WIDTH as f32 * 0.5 + x * perspective * 700.0) as i32;
+            let sy = (HEIGHT as f32 * 0.5 + vertical * perspective * 700.0) as i32;
+            let twinkle = 0.8 + 0.2 * (t * 2.0 + star.phase).sin();
+            let brightness = star.brightness * twinkle * (0.65 + (1.0 - star.radius) * 0.7);
+            let tint = if star.radius < 0.13 { [255.0, 220.0, 185.0] } else { star.tint };
+            add_pixel(&mut buffer, sx, sy, tint, brightness);
+            if brightness > 0.55 {
+                for (dx, dy, glow) in [(-1, 0, 0.18), (1, 0, 0.18), (0, -1, 0.18), (0, 1, 0.18)] {
+                    add_pixel(&mut buffer, sx + dx, sy + dy, tint, brightness * glow);
+                }
+            }
+        }
+        window.update_with_buffer(&buffer, WIDTH, HEIGHT)?;
     }
-    drop(stdout);
     Ok(())
 }

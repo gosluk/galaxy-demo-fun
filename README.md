@@ -1,6 +1,6 @@
 # Galaxy
 
-A little 1990s-inspired rotating spiral galaxy for a true-color terminal.
+A small 1990s-inspired rotating spiral galaxy rendered in a resizable window with minifb.
 
 Run with Cargo:
 
@@ -8,4 +8,4 @@ Run with Cargo:
 cargo run --release
 ```
 
-Press Ctrl+C to exit. A Unicode-capable terminal gives the best result.
+Press Escape or close the window to exit. On Linux, minifb requires a graphical desktop and its X11 or Wayland development libraries.
