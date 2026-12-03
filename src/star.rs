@@ -33,17 +33,9 @@ impl Random {
 
 impl Star {
     pub fn random(random: &mut Random) -> Self {
-        // Mix spiral arms with a diffuse population filling the disc.
-        let in_arm = random.next() < 0.65;
-        let radius = random.next().powf(if in_arm { 0.85 } else { 0.65 });
-        let angle = if in_arm {
-            let arm = (random.next() * 4.0).floor();
-            let scatter = (random.next() + random.next() + random.next() - 1.5)
-                * (0.45 + radius * 0.65);
-            arm * TAU / 4.0 + radius * 5.5 + scatter
-        } else {
-            random.next() * TAU
-        };
+        // Spread stars in every direction, with a modest concentration toward the center.
+        let radius = random.next().powf(0.65);
+        let angle = random.next() * TAU;
         let tint = match (random.next() * 4.0) as u8 {
             0 => [110.0, 150.0, 255.0],
             1 => [180.0, 120.0, 255.0],
