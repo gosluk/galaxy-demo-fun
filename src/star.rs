@@ -51,7 +51,8 @@ impl Star {
             brightness: 0.2 + random.next() * 0.8,
             tint,
             phase: random.next() * TAU,
-            orbit_speed: (0.10 + 0.14 / (0.35 + radius)) * (0.8 + random.next() * 0.4),
+            // Angular speed decreases with distance; keep only a small variation.
+            orbit_speed: (0.08 + 0.30 * (1.0 - radius)) * (0.95 + random.next() * 0.1),
             drift: 0.005 + random.next() * 0.02,
             wobble_speed: 0.2 + random.next() * 0.6,
         }
@@ -60,7 +61,7 @@ impl Star {
     pub fn position(&self, time: f32) -> (f32, f32, f32) {
         let wobble = time * self.wobble_speed + self.phase;
         let radius = (self.radius + self.drift * (wobble.sin() - self.phase.sin())).max(0.0);
-        let angle = self.angle + time * self.orbit_speed + 0.12 * wobble.sin();
+        let angle = self.angle + time * self.orbit_speed + 0.015 * wobble.sin();
         let height = self.height + self.drift * 0.4 * (wobble * 0.7).sin();
         (radius * angle.cos(), radius * angle.sin(), height)
     }
