@@ -3,6 +3,7 @@ use crate::star::{BackgroundStar, Random, Star};
 pub struct Galaxy {
     pub stars: Vec<Star>,
     pub background: Vec<BackgroundStar>,
+    pub distant_stars: Vec<Star>,
 }
 
 impl Galaxy {
@@ -12,6 +13,8 @@ impl Galaxy {
         let background = (0..1200)
             .map(|_| BackgroundStar::random(&mut random, width, height))
             .collect();
-        Self { stars, background }
+        let mut distant_random = Random::new(0x1995_beef);
+        let distant_stars = (0..18000).map(|_| Star::random(&mut distant_random)).collect();
+        Self { stars, background, distant_stars }
     }
 }

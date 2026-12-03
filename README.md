@@ -8,4 +8,4 @@ Run with Cargo:
 cargo run --release
 ```
 
-The demo opens in borderless fullscreen. Hold the left mouse button and drag up or down to tilt the camera. Press Escape or close the window to exit. The application prints the selected adapter at startup; a software adapter such as llvmpipe will be slower than a hardware GPU. On Linux, a working Vulkan graphics driver and a graphical desktop are needed.
+The demo opens in borderless fullscreen. Hold the left mouse button and drag in any direction to rotate the camera. Press Escape or close the window to exit. The application prints the selected adapter at startup; a software adapter such as llvmpipe will be slower than a hardware GPU. On Linux, a working Vulkan graphics driver and a graphical desktop are needed.

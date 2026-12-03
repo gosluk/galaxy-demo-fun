@@ -8,7 +8,7 @@ use winit::{dpi::PhysicalSize, window::Window};
 struct GpuStar { a: [f32; 4], b: [f32; 4], c: [f32; 4], d: [f32; 4] }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Params { time: f32, tilt: f32, width: f32, height: f32 }
+struct Params { time: f32, yaw: f32, width: f32, height: f32, pitch: f32, pad: [f32; 3] }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Particle { position: [f32; 4], velocity: [f32; 4] }
@@ -60,12 +60,13 @@ impl Renderer {
             view_formats: vec![], desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
-        let particles: Vec<Particle> = galaxy.stars.iter().map(|s| {
+        let particles: Vec<Particle> = galaxy.stars.iter().map(|s| (s, false)).chain(galaxy.distant_stars.iter().map(|s| (s, true))).map(|(s, distant)| {
             let (x, y, _) = s.position(0.0);
             // The visual surface warp is applied by the vertex shader.
-            let z = s.height + s.drift * 0.4 * (s.phase * 0.7).sin();
+            let z = (s.height + s.drift * 0.4 * (s.phase * 0.7).sin()) * if distant { 0.7 } else { 1.0 };
+            let gravity = if distant { 0.55 } else { 1.0 };
             let r2 = x*x + y*y;
-            let omega = (0.015 / (r2 + z*z + 0.18_f32.powi(2)).powf(1.5)).sqrt();
+            let omega = (0.015 * gravity / (r2 + z*z + 0.18_f32.powi(2)).powf(1.5)).sqrt();
             // Randomize radial and vertical orbital phases to avoid a synchronized
             // collapse and rebound when the simulation starts.
             let tangential = 1.0 + 0.06 * s.phase.cos();
@@ -73,7 +74,7 @@ impl Renderer {
             let vertical = 0.7 * z * omega * (s.phase * 2.3).sin();
             Particle {
                 position: [x, y, z, 1.0],
-                velocity: [omega * (-y * tangential + x * radial), omega * (x * tangential + y * radial), vertical, 0.0],
+                velocity: [omega * (-y * tangential + x * radial), omega * (x * tangential + y * radial), vertical, gravity],
             }
         }).collect();
         let particle_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -94,11 +95,11 @@ impl Renderer {
         let gravity_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Gravity"), source: wgpu::ShaderSource::Wgsl(include_str!("gravity.wgsl").into()) });
         let gravity_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("Gravity"), bind_group_layouts: &[&gravity_layout], push_constant_ranges: &[] });
         let gravity_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("Gravity"), layout: Some(&gravity_pipeline_layout), module: &gravity_shader, entry_point: "main" });
-        let mut stars: Vec<GpuStar> = galaxy.stars.iter().map(|s| GpuStar {
+        let mut stars: Vec<GpuStar> = galaxy.stars.iter().map(|s| (s, 0.0)).chain(galaxy.distant_stars.iter().map(|s| (s, 1.0))).map(|(s, distant)| GpuStar {
             a: [s.radius, s.angle, s.height, s.brightness],
             b: [s.tint[0], s.tint[1], s.orbit_speed, s.phase],
             c: [s.drift, s.wobble_speed, s.tint[2], s.phase_sin],
-            d: [s.orbit_axis_sin, s.orbit_axis_cos, s.orbit_flattening, 0.0],
+            d: [s.orbit_axis_sin, s.orbit_axis_cos, s.orbit_flattening, distant],
         }).collect();
         stars.extend(galaxy.background.iter().map(|s| GpuStar {
             a: [-1.0, s.x as f32 / 960.0, s.y as f32 / 640.0, s.brightness],
@@ -108,7 +109,7 @@ impl Renderer {
             label: Some("Star data"), contents: bytemuck::cast_slice(&stars), usage: wgpu::BufferUsages::STORAGE,
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Animation parameters"), contents: bytemuck::bytes_of(&Params { time: 0.0, tilt: 1.07, width: config.width as f32, height: config.height as f32 }),
+            label: Some("Animation parameters"), contents: bytemuck::bytes_of(&Params { time: 0.0, yaw: 0.0, width: config.width as f32, height: config.height as f32, pitch: 0.0, pad: [0.0; 3] }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let stars_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -158,14 +159,14 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
         (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout);
     }
-    pub fn render(&mut self, time: f32, tilt: f32) -> Result<(), Box<dyn Error>> {
+    pub fn render(&mut self, time: f32, yaw: f32, pitch: f32) -> Result<(), Box<dyn Error>> {
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => { self.surface.configure(&self.device, &self.config); return Ok(()); }
             Err(wgpu::SurfaceError::Timeout) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { time, tilt, width: self.config.width as f32, height: self.config.height as f32 }));
+        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { time, yaw, width: self.config.width as f32, height: self.config.height as f32, pitch, pad: [0.0; 3] }));
         let dt = self.last_time.map_or(0.0, |previous| (time - previous).clamp(0.0, 0.05));
         self.last_time = Some(time);
         self.queue.write_buffer(&self.step_buffer, 0, bytemuck::bytes_of(&Step { dt, count: self.star_count, pad: [0; 2] }));
