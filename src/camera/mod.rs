@@ -1,0 +1,237 @@
+use winit::{dpi::PhysicalPosition, event::MouseScrollDelta, keyboard::KeyCode};
+
+mod follow;
+
+pub use follow::{Framing, MassReadback};
+
+const FOCAL_LENGTH: f32 = 580.0;
+
+pub struct View {
+    pub position: [f32; 3],
+    // World-space vectors for camera right, down, and forward, in this order.
+    pub axes: [[f32; 3]; 3],
+}
+
+#[derive(Clone, Copy)]
+pub struct Projection {
+    pub viewport: [f32; 2],
+    pub clip_per_unit: [f32; 2],
+    pub sprite_scale: f32,
+}
+
+impl Projection {
+    pub fn new(viewport: [f32; 2]) -> Self {
+        let [width, height] = viewport;
+        let sprite_scale = (width / 960.0).min(height / 640.0);
+        let focal = 2.0 * FOCAL_LENGTH * sprite_scale;
+        Self {
+            viewport,
+            clip_per_unit: [focal / width, focal / height],
+            sprite_scale,
+        }
+    }
+}
+
+const MAX_CAMERA_PITCH: f32 = 1.55;
+const ORBIT_DIRECTIONS: [(&str, i32, i32); 8] = [
+    ("a", -1, 0),
+    ("d", 1, 0),
+    ("w", 0, 1),
+    ("s", 0, -1),
+    ("q", -1, 1),
+    ("e", 1, 1),
+    ("z", -1, -1),
+    ("c", 1, -1),
+];
+
+pub struct Camera {
+    yaw: f32,
+    pitch: f32,
+    following: bool,
+    position: [f32; 3],
+    keys: [bool; 4],
+    orbit_keys: [bool; ORBIT_DIRECTIONS.len()],
+    orbit_center: [f32; 3],
+    orbit_radius: Option<f32>,
+    dragging: bool,
+    previous: Option<PhysicalPosition<f64>>,
+}
+
+impl Camera {
+    pub fn new() -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: 0.0,
+            following: false,
+            position: [0.0, 0.0, -3.65],
+            keys: [false; 4],
+            orbit_keys: [false; ORBIT_DIRECTIONS.len()],
+            orbit_center: [0.0; 3],
+            orbit_radius: None,
+            dragging: false,
+            previous: None,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        View { position: self.position, axes: self.axes() }
+    }
+
+    pub fn tracking_mass(&self) -> bool {
+        self.following || self.orbiting()
+    }
+
+    pub fn toggle_follow(&mut self) {
+        self.following = !self.following;
+    }
+
+    pub fn clear_held_input(&mut self) {
+        self.set_dragging(false);
+        self.keys.fill(false);
+        self.stop_orbit();
+    }
+
+    pub fn set_dragging(&mut self, pressed: bool) {
+        self.dragging = pressed;
+        self.previous = None;
+    }
+
+    pub fn scroll(&mut self, delta: MouseScrollDelta) {
+        let amount = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y,
+            MouseScrollDelta::PixelDelta(pos) => (pos.y / 80.0) as f32,
+        };
+        if amount != 0.0 {
+            self.following = false;
+            self.stop_orbit();
+            self.translate(0.0, 0.0, amount * 0.24);
+        }
+    }
+
+    fn axes(&self) -> [[f32; 3]; 3] {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        [
+            [cos_yaw, 0.0, -sin_yaw],
+            [-sin_yaw * sin_pitch, cos_pitch, -cos_yaw * sin_pitch],
+            [sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch],
+        ]
+    }
+
+    fn translate(&mut self, right: f32, down: f32, forward: f32) {
+        let axes = self.axes();
+        for (axis, amount) in axes.iter().zip([right, down, forward]) {
+            for (coordinate, component) in self.position.iter_mut().zip(axis) {
+                *coordinate += amount * component;
+            }
+        }
+    }
+
+    fn ease_to(&mut self, target: [f32; 3], dt: f32) {
+        let blend = 1.0 - (-6.0 * dt).exp();
+        for (position, target) in self.position.iter_mut().zip(target) {
+            *position += (target - *position) * blend;
+        }
+    }
+
+    pub fn set_orbit_key(&mut self, key: &str, pressed: bool) {
+        if let Some(index) = ORBIT_DIRECTIONS.iter().position(|&(letter, _, _)| key.eq_ignore_ascii_case(letter)) {
+            self.orbit_keys[index] = pressed;
+            if !self.orbiting() {
+                self.orbit_radius = None;
+            }
+        }
+    }
+
+    pub fn set_arrow_key(&mut self, key: KeyCode, pressed: bool) {
+        let index = match key {
+            KeyCode::ArrowLeft => 0, KeyCode::ArrowRight => 1,
+            KeyCode::ArrowUp => 2, KeyCode::ArrowDown => 3,
+            _ => return,
+        };
+        self.keys[index] = pressed;
+        if pressed {
+            self.following = false;
+            self.stop_orbit();
+        }
+    }
+
+    fn orbiting(&self) -> bool {
+        self.orbit_keys.iter().any(|&pressed| pressed)
+    }
+
+    fn stop_orbit(&mut self) {
+        self.orbit_keys.fill(false);
+        self.orbit_radius = None;
+    }
+
+    fn orbit(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection) {
+        let radius = self.orbit_radius.unwrap_or_else(|| {
+            let [x, y, z] = std::array::from_fn(|i| self.orbit_center[i] - self.position[i]);
+            let horizontal = x.hypot(z);
+            let distance = horizontal.hypot(y);
+            if distance > 1e-5 {
+                if horizontal > 1e-5 {
+                    self.yaw = x.atan2(z);
+                }
+                self.pitch = y.atan2(horizontal);
+            }
+            distance.max(0.12)
+        });
+        let (mut azimuth, mut elevation) = (0_i32, 0_i32);
+        for (&pressed, &(_, horizontal, vertical)) in self.orbit_keys.iter().zip(&ORBIT_DIRECTIONS) {
+            if pressed {
+                azimuth += horizontal;
+                elevation += vertical;
+            }
+        }
+        let azimuth = azimuth.signum() as f32;
+        let elevation = elevation.signum() as f32;
+        let step = 0.85 * dt / azimuth.hypot(elevation).max(1.0);
+        self.yaw = (self.yaw - azimuth * step).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch + elevation * step).clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+
+        let axes = self.axes();
+        let radius = match framing.filter(|_| self.following) {
+            Some(frame) => radius + (frame.distance(axes, projection.clip_per_unit) - radius) * (1.0 - (-6.0 * dt).exp()),
+            None => radius,
+        };
+        self.orbit_radius = Some(radius);
+        self.position = std::array::from_fn(|i| self.orbit_center[i] - axes[2][i] * radius);
+    }
+
+    pub fn update(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection) {
+        if let Some(frame) = framing {
+            let blend = if self.orbit_radius.is_some() { 1.0 - (-8.0 * dt).exp() } else { 1.0 };
+            for (center, target) in self.orbit_center.iter_mut().zip(frame.center) {
+                *center += (target - *center) * blend;
+            }
+        }
+        if self.orbiting() {
+            self.orbit(dt, framing, projection);
+        } else if self.following {
+            if let Some(frame) = framing {
+                self.ease_to(frame.position(self.axes(), projection.clip_per_unit), dt);
+            }
+        } else {
+            self.advance(dt);
+        }
+    }
+
+    fn advance(&mut self, dt: f32) {
+        let speed = dt * 0.7;
+        let right = (self.keys[1] as i32 - self.keys[0] as i32) as f32 * speed;
+        let down = (self.keys[3] as i32 - self.keys[2] as i32) as f32 * speed;
+        self.translate(right, down, 0.0);
+    }
+
+    pub fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
+        if !self.dragging { return; }
+        if let Some(previous) = self.previous {
+            self.yaw += (position.x - previous.x) as f32 * 0.003;
+            self.pitch = (self.pitch + (position.y - previous.y) as f32 * 0.003)
+                .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+        }
+        self.previous = Some(position);
+    }
+}

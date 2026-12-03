@@ -93,20 +93,19 @@ impl Framing {
         Some(Self { center, inliers })
     }
 
-    pub fn distance(&self, axes: [[f32; 3]; 3], viewport: [f32; 2]) -> f32 {
+    pub fn distance(&self, axes: [[f32; 3]; 3], clip_per_unit: [f32; 2]) -> f32 {
         let [right, down, forward] = axes;
-        let [width, height] = viewport;
-        let focal = 1160.0 * (width / 960.0).min(height / 640.0);
+        let [horizontal_scale, vertical_scale] = clip_per_unit;
         self.inliers.iter().map(|p| {
             let offset = std::array::from_fn(|i| p[i] - self.center[i]);
-            let horizontal = dot(offset, right).abs() * focal / (width * 0.83);
-            let vertical = dot(offset, down).abs() * focal / (height * 0.83);
+            let horizontal = dot(offset, right).abs() * horizontal_scale / 0.83;
+            let vertical = dot(offset, down).abs() * vertical_scale / 0.83;
             horizontal.max(vertical).max(0.12) - dot(offset, forward)
         }).fold(0.85_f32, f32::max)
     }
 
-    pub fn position(&self, axes: [[f32; 3]; 3], viewport: [f32; 2]) -> [f32; 3] {
-        let distance = self.distance(axes, viewport);
+    pub fn position(&self, axes: [[f32; 3]; 3], clip_per_unit: [f32; 2]) -> [f32; 3] {
+        let distance = self.distance(axes, clip_per_unit);
         std::array::from_fn(|i| self.center[i] - axes[2][i] * distance)
     }
 }

@@ -18,3 +18,5 @@ Press `+` to double simulation speed and `-` to halve it. The multiplier in the 
 Press `F` to follow and frame the main mass automatically. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
 
 The GPU advances 1,216 mutually gravitating mass particles representing the discs and haloes. A sampled force grid lets another 636,000 visible stars trace that evolving field. Outside the grid, the stars use the direct force from the mass particles and remain in the simulation. Stars can mix, drift away, or stay bound to a surviving core. A sample of close passes between stars produces brief visual sparks. There is no preselected merger outcome. This is a coarse collisionless model with approximate starting conditions. It represents stellar gravity collectively and omits gas and star formation.
+
+For repository structure and editing guidance, see the [code map](CODE_MAP.md).

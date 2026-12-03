@@ -2,7 +2,7 @@
 // one shared space, and the simulation has no galaxy membership.
 use std::f32::consts::TAU;
 
-use crate::simulation::{Particle, SOFTENING};
+use super::{Particle, SOFTENING};
 
 pub struct InitialScene {
     pub mass: Vec<Particle>,

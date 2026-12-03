@@ -1,7 +1,10 @@
 use wgpu::util::DeviceExt;
 
-use crate::galaxy::InitialScene;
-use crate::sparks::Sparks;
+mod galaxy;
+mod sparks;
+
+pub use galaxy::InitialScene;
+use sparks::Sparks;
 
 const DT: f64 = 1.0 / 30.0;
 const PLAYBACK_RATE: f64 = 0.48;
@@ -37,7 +40,7 @@ struct SimulationParams {
 
 pub struct Simulation {
     pub stars: wgpu::Buffer,
-    pub sparks: Sparks,
+    sparks: Sparks,
     mass_pipeline: wgpu::ComputePipeline,
     field_pipeline: wgpu::ComputePipeline,
     star_pipeline: wgpu::ComputePipeline,
@@ -127,6 +130,10 @@ impl Simulation {
             star_pipeline: pipeline("update_stars"), groups, mass, mass_count, star_count,
             mass_read: 0, last_time: None, remainder: 0.0, step_budget: 2,
         }
+    }
+
+    pub fn spark_lights(&self) -> (&wgpu::Buffer, u32) {
+        (&self.sparks.lights, self.sparks.count)
     }
 
     pub fn current_mass(&self) -> &wgpu::Buffer {

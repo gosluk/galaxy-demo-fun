@@ -1,9 +1,10 @@
+mod hud;
+
 use crate::{
-    follow::MassReadback,
-    galaxy::InitialScene,
-    hud::Hud,
-    simulation::{Particle, Simulation},
+    camera::{MassReadback, Projection, View},
+    simulation::{InitialScene, Particle, Simulation},
 };
+use hud::Hud;
 use std::{error::Error, sync::Arc};
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
@@ -11,13 +12,16 @@ use winit::{dpi::PhysicalSize, window::Window};
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
-    yaw: f32,
-    pitch: f32,
-    prediction: f32,
-    star_count: u32,
-    viewport: [f32; 2],
-    pad: [f32; 2],
+    right: [f32; 4],
+    down: [f32; 4],
+    forward: [f32; 4],
     camera: [f32; 4],
+    viewport: [f32; 2],
+    clip_per_unit: [f32; 2],
+    prediction: f32,
+    sprite_scale: f32,
+    star_count: u32,
+    pad: u32,
 }
 
 pub struct Renderer {
@@ -85,11 +89,12 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None },
             ],
         });
+        let (spark_lights, spark_count) = simulation.spark_lights();
         let stars_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &stars_layout, entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: star_buffer.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: simulation.stars.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: simulation.sparks.lights.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: spark_lights.as_entire_binding() },
         ] });
         let hud = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Time multiplier overlay"),
@@ -106,7 +111,7 @@ impl Renderer {
         let star_pipeline = Self::pipeline(&device, &shader, &stars_layout, wgpu::TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE }));
         let tone_pipeline = Self::pipeline(&device, &tone_shader, &tone_layout, format, None);
         let (light, tone_group) = Self::light_target(&device, &config, &tone_layout, &hud);
-        let count = scene.appearance.len() as u32 + simulation.sparks.count;
+        let count = scene.appearance.len() as u32 + spark_count;
         Ok(Self {
             surface, device, queue, config, star_pipeline, simulation, follow, star_count,
             tone_pipeline, stars_group, tone_layout, tone_group, light, params, hud,
@@ -144,8 +149,8 @@ impl Renderer {
         (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout, &self.hud);
     }
 
-    pub fn viewport(&self) -> [f32; 2] {
-        [self.config.width as f32, self.config.height as f32]
+    pub fn projection(&self) -> Projection {
+        Projection::new([self.config.width as f32, self.config.height as f32])
     }
 
     pub fn follow_mass(&mut self, time: f32) -> Option<&[Particle]> {
@@ -153,7 +158,7 @@ impl Renderer {
     }
 
     pub fn render(
-        &mut self, time: f32, yaw: f32, pitch: f32, [x, y, z]: [f32; 3],
+        &mut self, time: f32, camera: View,
         multiplier: f32, tracking_mass: bool,
     ) -> Result<(), Box<dyn Error>> {
         let output = match self.surface.get_current_texture() {
@@ -166,10 +171,17 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let (prediction, limited) = self.simulation.advance(&mut encoder, time, multiplier);
         let sample_requested = tracking_mass && self.follow.copy_if_due(&mut encoder, self.simulation.current_mass(), time);
+        let projection = self.projection();
+        let pad_vec = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
+        let [right, down, forward] = camera.axes.map(pad_vec);
         let params = Params {
-            yaw, pitch, prediction, star_count: self.star_count,
-            viewport: self.viewport(),
-            pad: [0.0; 2], camera: [x, y, z, 0.0],
+            right, down, forward, camera: pad_vec(camera.position),
+            viewport: projection.viewport,
+            clip_per_unit: projection.clip_per_unit,
+            prediction,
+            sprite_scale: projection.sprite_scale,
+            star_count: self.star_count,
+            pad: 0,
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let hud = Hud::new([self.config.width, self.config.height], multiplier, limited);

@@ -1,10 +1,13 @@
 struct Params {
-    yaw: f32,
-    pitch: f32,
-    prediction: f32,
-    star_count: u32,
-    viewport: vec2<f32>,
+    right: vec4<f32>,
+    down: vec4<f32>,
+    forward: vec4<f32>,
     camera: vec4<f32>,
+    viewport: vec2<f32>,
+    clip_per_unit: vec2<f32>,
+    prediction: f32,
+    sprite_scale: f32,
+    star_count: u32,
 }
 struct Particle {
     position_mass: vec4<f32>,
@@ -33,7 +36,6 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     );
     let appearance_count = arrayLength(&appearance);
     let background = instance >= p.star_count && instance < appearance_count;
-    let scale = min(p.viewport.x / 960.0, p.viewport.y / 640.0);
     var scene: vec3<f32>;
     var color: vec3<f32>;
     var size: f32;
@@ -42,7 +44,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         if light.w <= 0.0 { return hidden(); }
         scene = light.xyz - p.camera.xyz;
         color = vec3(2.2, 1.7, 1.05) * min(1.0, light.w * 12.0);
-        size = 2.2 * scale;
+        size = 2.2 * p.sprite_scale;
     } else if background {
         let style = appearance[instance];
         // Background stars represent directions at infinity.
@@ -54,18 +56,16 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         let particle = particles[instance];
         scene = particle.position_mass.xyz + particle.velocity.xyz * p.prediction - p.camera.xyz;
         color = style.xyz * style.w;
-        size = select(1.5, 2.4, style.w > 0.45) * scale;
+        size = select(1.5, 2.4, style.w > 0.45) * p.sprite_scale;
     }
 
-    let cx = scene.x * cos(p.yaw) - scene.z * sin(p.yaw);
-    let cz = scene.x * sin(p.yaw) + scene.z * cos(p.yaw);
-    let cy = scene.y * cos(p.pitch) - cz * sin(p.pitch);
-    let camera_z = scene.y * sin(p.pitch) + cz * cos(p.pitch);
+    let camera_xy = vec2(dot(scene, p.right.xyz), dot(scene, p.down.xyz));
+    let camera_z = dot(scene, p.forward.xyz);
     if camera_z <= select(0.05, 0.0, background) {
         return hidden();
     }
     let corner = corners[vertex];
-    let projected = vec2(cx, cy) * (1160.0 * scale / p.viewport);
+    let projected = camera_xy * p.clip_per_unit;
     let extent = 2.0 * size / p.viewport;
     if any(abs(projected) > (vec2(1.0) + extent) * camera_z) {
         return hidden();
