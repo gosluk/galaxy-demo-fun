@@ -7,13 +7,13 @@ pub struct Star {
     pub brightness: f32,
     pub tint: [f32; 3],
     pub phase: f32,
-    orbit_speed: f32,
-    drift: f32,
-    wobble_speed: f32,
-    orbit_axis_sin: f32,
-    orbit_axis_cos: f32,
-    phase_sin: f32,
-    orbit_flattening: f32,
+    pub(crate) orbit_speed: f32,
+    pub(crate) drift: f32,
+    pub(crate) wobble_speed: f32,
+    pub(crate) orbit_axis_sin: f32,
+    pub(crate) orbit_axis_cos: f32,
+    pub(crate) phase_sin: f32,
+    pub(crate) orbit_flattening: f32,
 }
 
 pub struct BackgroundStar {
@@ -76,6 +76,7 @@ impl Star {
         star
     }
 
+    #[allow(dead_code)] // Retained for the CPU renderer.
     pub fn position(&self, time: f32) -> (f32, f32, f32) {
         let wobble = time * self.wobble_speed + self.phase;
         let radius = (self.radius + self.drift * (wobble.sin() - self.phase_sin)).max(0.0);

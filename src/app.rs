@@ -1,41 +1,53 @@
 use crate::galaxy::Galaxy;
-use crate::renderer::{Renderer, HEIGHT, WIDTH};
-use minifb::{Key, MouseButton, MouseMode, ScaleMode, Window, WindowOptions};
-use std::time::Instant;
+use crate::gpu::Renderer;
+use std::{sync::Arc, time::Instant};
+use winit::{
+    dpi::PhysicalSize,
+    event::{ElementState, Event, MouseButton, WindowEvent},
+    event_loop::EventLoop,
+    keyboard::{KeyCode, PhysicalKey},
+    window::WindowBuilder,
+};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut window = Window::new(
-        "GALAXY // a little demoscene tribute — ESC to exit",
-        WIDTH,
-        HEIGHT,
-        WindowOptions {
-            resize: true,
-            scale_mode: ScaleMode::AspectRatioStretch,
-            ..WindowOptions::default()
-        },
-    )?;
-    window.set_target_fps(60);
-
-    let galaxy = Galaxy::new(WIDTH, HEIGHT);
-    let mut renderer = Renderer::new();
+    let event_loop = EventLoop::new()?;
+    let window = Arc::new(WindowBuilder::new()
+        .with_title("GALAXY // GPU — drag to tilt, ESC to exit")
+        .with_inner_size(PhysicalSize::new(960, 640))
+        .build(&event_loop)?);
+    let galaxy = Galaxy::new(960, 640);
+    let mut renderer = pollster::block_on(Renderer::new(window.clone(), &galaxy))?;
     let start = Instant::now();
     let mut tilt = 1.07_f32;
-    let mut previous_mouse_y: Option<f32> = None;
-    while window.is_open() && !window.is_key_down(Key::Escape) {
-        if window.get_mouse_down(MouseButton::Left) {
-            if let Some((_, y)) = window.get_mouse_pos(MouseMode::Discard) {
-                if let Some(previous_y) = previous_mouse_y {
-                    tilt = (tilt + (y - previous_y) * 0.005).clamp(0.0, std::f32::consts::FRAC_PI_2);
-                }
-                previous_mouse_y = Some(y);
-            } else {
-                previous_mouse_y = None;
+    let mut dragging = false;
+    let mut previous_y: Option<f64> = None;
+    event_loop.run(move |event, target| match event {
+        Event::WindowEvent { window_id, event } if window_id == window.id() => match event {
+            WindowEvent::CloseRequested => target.exit(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => target.exit(),
+            WindowEvent::Resized(size) => renderer.resize(size),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                dragging = state == ElementState::Pressed;
+                previous_y = None;
             }
-        } else {
-            previous_mouse_y = None;
-        }
-        renderer.render(&galaxy, start.elapsed().as_secs_f32(), tilt);
-        window.update_with_buffer(renderer.buffer(), WIDTH, HEIGHT)?;
-    }
+            WindowEvent::CursorMoved { position, .. } => {
+                if dragging {
+                    if let Some(y) = previous_y {
+                        tilt = (tilt + (position.y - y) as f32 * 0.005).clamp(0.0, std::f32::consts::FRAC_PI_2);
+                    }
+                    previous_y = Some(position.y);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(err) = renderer.render(start.elapsed().as_secs_f32(), tilt) {
+                    eprintln!("Rendering failed: {err}");
+                    target.exit();
+                }
+            }
+            _ => {}
+        },
+        Event::AboutToWait => window.request_redraw(),
+        _ => {}
+    })?;
     Ok(())
 }

@@ -1,6 +1,6 @@
 mod app;
 mod galaxy;
-mod renderer;
+mod gpu;
 mod star;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
