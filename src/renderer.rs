@@ -22,12 +22,10 @@ impl Renderer {
             self.add_pixel(star.x as i32, star.y as i32, [120.0, 150.0, 220.0], star.brightness);
         }
         for star in &galaxy.stars {
-            let angle = star.angle + time * 0.17;
-            let x = star.radius * angle.cos();
-            let y = star.radius * angle.sin();
+            let (x, y, height) = star.position(time);
             // Tilt the galaxy disc and project it with a gentle perspective.
-            let depth = y * 0.7 + star.height * 0.7;
-            let vertical = y * 0.48 - star.height * 0.88;
+            let depth = y * 0.7 + height * 0.7;
+            let vertical = y * 0.48 - height * 0.88;
             let perspective = 1.0 / (1.8 - depth * 0.4);
             let sx = (WIDTH as f32 * 0.5 + x * perspective * 700.0) as i32;
             let sy = (HEIGHT as f32 * 0.5 + vertical * perspective * 700.0) as i32;

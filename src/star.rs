@@ -7,6 +7,9 @@ pub struct Star {
     pub brightness: f32,
     pub tint: [f32; 3],
     pub phase: f32,
+    orbit_speed: f32,
+    drift: f32,
+    wobble_speed: f32,
 }
 
 pub struct BackgroundStar {
@@ -30,7 +33,11 @@ impl Random {
 
 impl Star {
     pub fn random(random: &mut Random) -> Self {
-        let radius = random.next().sqrt();
+        let radius = if random.next() < 0.28 {
+            random.next().powf(1.4) * 0.38
+        } else {
+            random.next().sqrt()
+        };
         let arm = (random.next() * 4.0).floor();
         let scatter = (random.next() - 0.5) * (0.30 + radius * 1.05);
         let tint = match (random.next() * 4.0) as u8 {
@@ -42,11 +49,24 @@ impl Star {
         Self {
             radius,
             angle: arm * TAU / 4.0 + radius * 5.5 + scatter,
-            height: (random.next() - 0.5) * (0.025 + (1.0 - radius) * 0.16),
+            // A Gaussian bulge tapers into a thin outer disc.
+            height: (random.next() * 2.0 - 1.0)
+                * (0.018 + 0.32 * (-(radius / 0.25).powi(2)).exp()),
             brightness: 0.2 + random.next() * 0.8,
             tint,
             phase: random.next() * TAU,
+            orbit_speed: (0.10 + 0.14 / (0.35 + radius)) * (0.8 + random.next() * 0.4),
+            drift: 0.005 + random.next() * 0.02,
+            wobble_speed: 0.2 + random.next() * 0.6,
         }
+    }
+
+    pub fn position(&self, time: f32) -> (f32, f32, f32) {
+        let wobble = time * self.wobble_speed + self.phase;
+        let radius = (self.radius + self.drift * (wobble.sin() - self.phase.sin())).max(0.0);
+        let angle = self.angle + time * self.orbit_speed + 0.12 * wobble.sin();
+        let height = self.height + self.drift * 0.4 * (wobble * 0.7).sin();
+        (radius * angle.cos(), radius * angle.sin(), height)
     }
 }
 
