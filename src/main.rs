@@ -1,7 +1,7 @@
 mod app;
 mod galaxy;
 mod gpu;
-mod star;
+mod simulation;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     app::run()

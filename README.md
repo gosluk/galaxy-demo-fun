@@ -1,11 +1,14 @@
 # Galaxy
 
-A 1990s-inspired rotating galaxy rendered with wgpu. Star motion uses a softened central-gravity simulation on the selected graphics adapter. The distant galaxy approaches over roughly three minutes of simulation time, and stars feel an approximate tidal pull from the other galaxy. The galaxy centers follow a prescribed path; star-to-star gravity is not simulated. Stars are only removed at an extremely large distance. Rendering uses a separate tone-mapping pass.
-
-Run with Cargo:
+A demoscene-style galaxy encounter rendered with wgpu. Two rotating stellar discs and their dark matter haloes start on a bound orbit. After initialization, both groups evolve in a shared gravitational field.
 
 ```sh
 cargo run --release
+cargo run --release -- --impact 0.85
 ```
 
-The demo opens in borderless fullscreen. Hold the left mouse button and drag in any direction to rotate the camera. Use the mouse wheel to zoom and hold the arrow keys to move the camera. Press Escape or close the window to exit. The application prints the selected adapter at startup; a software adapter such as llvmpipe will be slower than a hardware GPU. On Linux, a working Vulkan graphics driver and a graphical desktop are needed.
+The default encounter uses an impact setting of 0.23. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only.
+
+The demo opens in borderless fullscreen. Left-drag to rotate the camera, scroll to move forward or backward, hold the arrow keys to move sideways or vertically, and press Escape to exit. The app prints the graphics adapter at startup. Software Vulkan can make simulation time pass more slowly than wall-clock time.
+
+The GPU advances 1,216 mutually gravitating mass particles representing the discs and haloes. A sampled force grid lets another 318,000 visible stars trace that evolving field. Outside the grid, the stars use the direct force from the mass particles and remain in the simulation. Stars can mix, drift away, or stay bound to a surviving core. There is no preselected merger outcome. This is a coarse collisionless model with approximate starting conditions. It represents stellar gravity collectively and omits gas and star formation.
