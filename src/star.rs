@@ -34,7 +34,7 @@ impl Random {
 impl Star {
     pub fn random(random: &mut Random) -> Self {
         // Spread stars in every direction, with a modest concentration toward the center.
-        let radius = random.next().powf(0.65);
+        let radius = random.next().powf(0.85);
         let angle = random.next() * TAU;
         let tint = match (random.next() * 4.0) as u8 {
             0 => [110.0, 150.0, 255.0],
@@ -47,7 +47,7 @@ impl Star {
             angle,
             // A soft, shallow bulge fades gradually into the outer disc.
             height: (random.next() + random.next() + random.next() - 1.5)
-                * (0.025 + 0.065 * (-radius * 3.0).exp()),
+                * (0.025 + 0.09 * (-radius * 3.0).exp()),
             brightness: 0.2 + random.next() * 0.8,
             tint,
             phase: random.next() * TAU,
