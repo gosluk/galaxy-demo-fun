@@ -71,7 +71,11 @@ impl Star {
         let (sin_angle, cos_angle) = (angle - self.orbit_axis).sin_cos();
         let x = radius * cos_angle;
         let y = radius * (1.0 - self.orbit_flattening) * sin_angle;
-        (x * cos_axis - y * sin_axis, x * sin_axis + y * cos_axis, height)
+        let x = x * cos_axis - y * sin_axis;
+        let y = radius * cos_angle * sin_axis + y * cos_axis;
+        // A gentle spatial wave bends the disc without changing its orbits.
+        let surface_warp = 0.035 * (x * 5.0 + 0.5).sin() * (y * 4.0 - 0.7).cos();
+        (x, y, height + surface_warp)
     }
 }
 
