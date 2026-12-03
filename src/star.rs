@@ -33,13 +33,17 @@ impl Random {
 
 impl Star {
     pub fn random(random: &mut Random) -> Self {
-        let radius = if random.next() < 0.28 {
-            random.next().powf(1.4) * 0.38
+        // Mix spiral arms with a diffuse population filling the disc.
+        let in_arm = random.next() < 0.65;
+        let radius = random.next().powf(if in_arm { 0.85 } else { 0.65 });
+        let angle = if in_arm {
+            let arm = (random.next() * 4.0).floor();
+            let scatter = (random.next() + random.next() + random.next() - 1.5)
+                * (0.45 + radius * 0.65);
+            arm * TAU / 4.0 + radius * 5.5 + scatter
         } else {
-            random.next().sqrt()
+            random.next() * TAU
         };
-        let arm = (random.next() * 4.0).floor();
-        let scatter = (random.next() - 0.5) * (0.30 + radius * 1.05);
         let tint = match (random.next() * 4.0) as u8 {
             0 => [110.0, 150.0, 255.0],
             1 => [180.0, 120.0, 255.0],
@@ -48,10 +52,10 @@ impl Star {
         };
         Self {
             radius,
-            angle: arm * TAU / 4.0 + radius * 5.5 + scatter,
-            // A Gaussian bulge tapers into a thin outer disc.
-            height: (random.next() * 2.0 - 1.0)
-                * (0.018 + 0.32 * (-(radius / 0.25).powi(2)).exp()),
+            angle,
+            // A soft, shallow bulge fades gradually into the outer disc.
+            height: (random.next() + random.next() + random.next() - 1.5)
+                * (0.025 + 0.065 * (-radius * 3.0).exp()),
             brightness: 0.2 + random.next() * 0.8,
             tint,
             phase: random.next() * TAU,
