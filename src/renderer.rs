@@ -1,0 +1,58 @@
+use crate::galaxy::Galaxy;
+
+pub const WIDTH: usize = 960;
+pub const HEIGHT: usize = 640;
+
+pub struct Renderer {
+    buffer: Vec<u32>,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Self { buffer: vec![0; WIDTH * HEIGHT] }
+    }
+
+    pub fn buffer(&self) -> &[u32] {
+        &self.buffer
+    }
+
+    pub fn render(&mut self, galaxy: &Galaxy, time: f32) {
+        self.buffer.fill(0x020310);
+        for star in &galaxy.background {
+            self.add_pixel(star.x as i32, star.y as i32, [120.0, 150.0, 220.0], star.brightness);
+        }
+        for star in &galaxy.stars {
+            let angle = star.angle + time * 0.17;
+            let x = star.radius * angle.cos();
+            let y = star.radius * angle.sin();
+            // Tilt the galaxy disc and project it with a gentle perspective.
+            let depth = y * 0.7 + star.height * 0.7;
+            let vertical = y * 0.48 - star.height * 0.88;
+            let perspective = 1.0 / (1.8 - depth * 0.4);
+            let sx = (WIDTH as f32 * 0.5 + x * perspective * 700.0) as i32;
+            let sy = (HEIGHT as f32 * 0.5 + vertical * perspective * 700.0) as i32;
+            let twinkle = 0.8 + 0.2 * (time * 2.0 + star.phase).sin();
+            let brightness = star.brightness * twinkle * (0.65 + (1.0 - star.radius) * 0.7);
+            let tint = if star.radius < 0.13 { [255.0, 220.0, 185.0] } else { star.tint };
+            self.add_pixel(sx, sy, tint, brightness);
+            if brightness > 0.55 {
+                for (dx, dy, glow) in [(-1, 0, 0.18), (1, 0, 0.18), (0, -1, 0.18), (0, 1, 0.18)] {
+                    self.add_pixel(sx + dx, sy + dy, tint, brightness * glow);
+                }
+            }
+        }
+    }
+
+    fn add_pixel(&mut self, x: i32, y: i32, color: [f32; 3], strength: f32) {
+        if x < 0 || y < 0 || x >= WIDTH as i32 || y >= HEIGHT as i32 {
+            return;
+        }
+        let pixel = &mut self.buffer[y as usize * WIDTH + x as usize];
+        let r = ((*pixel >> 16) & 255) as f32 + color[0] * strength;
+        let g = ((*pixel >> 8) & 255) as f32 + color[1] * strength;
+        let b = (*pixel & 255) as f32 + color[2] * strength;
+        *pixel = ((r.min(255.0) as u32) << 16)
+            | ((g.min(255.0) as u32) << 8)
+            | b.min(255.0) as u32;
+    }
+}

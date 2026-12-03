@@ -8,4 +8,4 @@ minifb = "0.28"
 
 [[bin]]
 name = "galaxy"
-path = "main.rs"
+path = "src/main.rs"
