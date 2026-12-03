@@ -10,6 +10,8 @@ pub struct Star {
     orbit_speed: f32,
     drift: f32,
     wobble_speed: f32,
+    orbit_axis: f32,
+    orbit_flattening: f32,
 }
 
 pub struct BackgroundStar {
@@ -48,13 +50,15 @@ impl Star {
             // A soft, shallow bulge fades gradually into the outer disc.
             height: (random.next() + random.next() + random.next() - 1.5)
                 * (0.025 + 0.09 * (-radius * 3.0).exp()),
-            brightness: 0.2 + random.next() * 0.8,
+            brightness: 0.08 + random.next().powf(1.8) * 1.35,
             tint,
             phase: random.next() * TAU,
             // Angular speed decreases with distance; keep only a small variation.
             orbit_speed: (0.08 + 0.30 * (1.0 - radius)) * (0.95 + random.next() * 0.1),
             drift: 0.005 + random.next() * 0.02,
             wobble_speed: 0.2 + random.next() * 0.6,
+            orbit_axis: random.next() * TAU,
+            orbit_flattening: 0.03 + random.next() * 0.15,
         }
     }
 
@@ -63,7 +67,11 @@ impl Star {
         let radius = (self.radius + self.drift * (wobble.sin() - self.phase.sin())).max(0.0);
         let angle = self.angle + time * self.orbit_speed + 0.015 * wobble.sin();
         let height = self.height + self.drift * 0.4 * (wobble * 0.7).sin();
-        (radius * angle.cos(), radius * angle.sin(), height)
+        let (sin_axis, cos_axis) = self.orbit_axis.sin_cos();
+        let (sin_angle, cos_angle) = (angle - self.orbit_axis).sin_cos();
+        let x = radius * cos_angle;
+        let y = radius * (1.0 - self.orbit_flattening) * sin_angle;
+        (x * cos_axis - y * sin_axis, x * sin_axis + y * cos_axis, height)
     }
 }
 
