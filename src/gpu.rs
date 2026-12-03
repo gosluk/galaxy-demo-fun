@@ -8,13 +8,13 @@ use winit::{dpi::PhysicalSize, window::Window};
 struct GpuStar { a: [f32; 4], b: [f32; 4], c: [f32; 4], d: [f32; 4] }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Params { time: f32, yaw: f32, width: f32, height: f32, pitch: f32, pad: [f32; 3] }
+struct Params { time: f32, yaw: f32, width: f32, height: f32, pitch: f32, encounter: f32, zoom: f32, pad: f32, camera: [f32; 2], pad2: [f32; 2] }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Particle { position: [f32; 4], velocity: [f32; 4] }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Step { dt: f32, count: u32, pad: [u32; 2] }
+struct Step { dt: f32, count: u32, encounter: f32, pad: u32 }
 
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -27,6 +27,7 @@ pub struct Renderer {
     step_buffer: wgpu::Buffer,
     star_count: u32,
     last_time: Option<f32>,
+    simulation_time: f32,
     tone_pipeline: wgpu::RenderPipeline,
     stars_group: wgpu::BindGroup,
     tone_layout: wgpu::BindGroupLayout,
@@ -81,7 +82,7 @@ impl Renderer {
             label: Some("Star positions and velocities"), contents: bytemuck::cast_slice(&particles), usage: wgpu::BufferUsages::STORAGE,
         });
         let step_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Gravity step"), contents: bytemuck::bytes_of(&Step { dt: 0.0, count: particles.len() as u32, pad: [0; 2] }),
+            label: Some("Gravity step"), contents: bytemuck::bytes_of(&Step { dt: 0.0, count: particles.len() as u32, encounter: 0.0, pad: 0 }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let gravity_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Gravity inputs"), entries: &[
@@ -109,7 +110,7 @@ impl Renderer {
             label: Some("Star data"), contents: bytemuck::cast_slice(&stars), usage: wgpu::BufferUsages::STORAGE,
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Animation parameters"), contents: bytemuck::bytes_of(&Params { time: 0.0, yaw: 0.0, width: config.width as f32, height: config.height as f32, pitch: 0.0, pad: [0.0; 3] }),
+            label: Some("Animation parameters"), contents: bytemuck::bytes_of(&Params { time: 0.0, yaw: 0.0, width: config.width as f32, height: config.height as f32, pitch: 0.0, encounter: 0.0, zoom: 1.0, pad: 0.0, camera: [0.0; 2], pad2: [0.0; 2] }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let stars_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -132,7 +133,7 @@ impl Renderer {
         let star_pipeline = Self::pipeline(&device, &shader, &stars_layout, wgpu::TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE }));
         let tone_pipeline = Self::pipeline(&device, &tone_shader, &tone_layout, format, None);
         let (light, tone_group) = Self::light_target(&device, &config, &tone_layout);
-        Ok(Self { surface, device, queue, config, star_pipeline, gravity_pipeline, gravity_group, step_buffer, star_count: particles.len() as u32, last_time: None, tone_pipeline, stars_group, tone_layout, tone_group, light, params, count: stars.len() as u32 })
+        Ok(Self { surface, device, queue, config, star_pipeline, gravity_pipeline, gravity_group, step_buffer, star_count: particles.len() as u32, last_time: None, simulation_time: 0.0, tone_pipeline, stars_group, tone_layout, tone_group, light, params, count: stars.len() as u32 })
     }
     fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[layout], push_constant_ranges: &[] });
@@ -159,17 +160,19 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
         (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout);
     }
-    pub fn render(&mut self, time: f32, yaw: f32, pitch: f32) -> Result<(), Box<dyn Error>> {
+    pub fn render(&mut self, time: f32, yaw: f32, pitch: f32, zoom: f32, camera: [f32; 2]) -> Result<(), Box<dyn Error>> {
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => { self.surface.configure(&self.device, &self.config); return Ok(()); }
             Err(wgpu::SurfaceError::Timeout) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { time, yaw, width: self.config.width as f32, height: self.config.height as f32, pitch, pad: [0.0; 3] }));
         let dt = self.last_time.map_or(0.0, |previous| (time - previous).clamp(0.0, 0.05));
         self.last_time = Some(time);
-        self.queue.write_buffer(&self.step_buffer, 0, bytemuck::bytes_of(&Step { dt, count: self.star_count, pad: [0; 2] }));
+        self.simulation_time += dt;
+        let encounter = (self.simulation_time / 180.0).min(1.0);
+        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { time, yaw, width: self.config.width as f32, height: self.config.height as f32, pitch, encounter, zoom, pad: 0.0, camera, pad2: [0.0; 2] }));
+        self.queue.write_buffer(&self.step_buffer, 0, bytemuck::bytes_of(&Step { dt, count: self.star_count, encounter, pad: 0 }));
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {

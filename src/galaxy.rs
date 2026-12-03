@@ -10,7 +10,7 @@ impl Galaxy {
     pub fn new(width: usize, height: usize) -> Self {
         let mut random = Random::new(0x1995_cafe);
         let stars = (0..300000).map(|_| Star::random(&mut random)).collect();
-        let background = (0..1200)
+        let background = (0..12000)
             .map(|_| BackgroundStar::random(&mut random, width, height))
             .collect();
         let mut distant_random = Random::new(0x1995_beef);

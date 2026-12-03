@@ -1,4 +1,4 @@
-struct Params { time: f32, yaw: f32, width: f32, height: f32, pitch: f32, pad1: f32, pad2: f32, pad3: f32 };
+struct Params { time: f32, yaw: f32, width: f32, height: f32, pitch: f32, encounter: f32, zoom: f32, pad: f32, camera: vec2<f32>, pad2: vec2<f32> };
 struct Star { a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32> };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> stars: array<Star>;
@@ -15,8 +15,11 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
     var tint: vec3<f32>;
     var size: f32;
     if s.a.x < 0.0 {
-        let bg = vec2(s.a.y * p.width - p.width*0.5, s.a.z * p.height - p.height*0.5);
-        scene = vec3(bg * (4.0 / (580.0 * scale)), 4.0);
+        // Uniform directions on a sky sphere, rather than a finite flat panel.
+        let longitude = s.a.y * 6.2831853;
+        let vertical = s.a.z * 2.0 - 1.0;
+        let horizontal = sqrt(max(0.0, 1.0 - vertical * vertical));
+        scene = vec3(horizontal * sin(longitude), vertical, horizontal * cos(longitude)) * 4.0;
         brightness = s.a.w;
         tint = vec3(120.,150.,220.);
         size = 1.5;
@@ -47,8 +50,8 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
         let view_tilt = select(1.07, 0.72, distant);
         let depth = y*sin(view_tilt)+z*cos(view_tilt);
         let vertical = y*cos(view_tilt)-z*sin(view_tilt);
-        let galaxy_size = select(1.0, 150.0 / 580.0, distant);
-        let offset = select(vec2(0.0), vec2(p.width*0.29, -p.height*0.32) * (1.8 / (580.0 * scale)), distant);
+        let galaxy_size = select(1.0, mix(150.0 / 580.0, 0.75, p.encounter), distant);
+        let offset = select(vec2(0.0), vec2(p.width*0.29, -p.height*0.32) * (1.8 / (580.0 * scale)) * (1.0 - p.encounter), distant);
         scene = vec3(x * galaxy_size + offset.x, vertical * galaxy_size + offset.y, 1.8 - depth * 0.4 * galaxy_size);
         brightness = s.a.w * (0.8 + 0.2*sin(t*2.0+s.b.w)) * dust;
         tint = vec3(s.b.x, s.b.y, s.c.z) * select(vec3(1.0), vec3(0.86, 0.91, 1.12), distant);
@@ -67,7 +70,8 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
         hidden.color = vec3(0.0);
         return hidden;
     }
-    screen = vec2(p.width * 0.5, p.height * 0.5) + vec2(cx, cy) * (580.0 * scale / camera_z);
+    let camera_offset = select(p.camera, vec2(0.0), s.a.x < 0.0);
+    screen = vec2(p.width * 0.5, p.height * 0.5) + (vec2(cx, cy) - camera_offset) * (580.0 * scale * p.zoom / camera_z);
     let corner = corners[vertex];
     let pos = screen + corner * size;
     var out: VertexOut;
