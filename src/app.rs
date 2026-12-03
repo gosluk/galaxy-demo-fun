@@ -6,7 +6,7 @@ use winit::{
     event::{ElementState, Event, MouseButton, WindowEvent},
     event_loop::EventLoop,
     keyboard::{KeyCode, PhysicalKey},
-    window::WindowBuilder,
+    window::{Fullscreen, WindowBuilder},
 };
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,6 +14,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = Arc::new(WindowBuilder::new()
         .with_title("GALAXY // GPU — drag to tilt, ESC to exit")
         .with_inner_size(PhysicalSize::new(960, 640))
+        .with_fullscreen(Some(Fullscreen::Borderless(None)))
         .build(&event_loop)?);
     let galaxy = Galaxy::new(960, 640);
     let mut renderer = pollster::block_on(Renderer::new(window.clone(), &galaxy))?;

@@ -9,6 +9,12 @@ struct GpuStar { a: [f32; 4], b: [f32; 4], c: [f32; 4], d: [f32; 4] }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params { time: f32, tilt: f32, width: f32, height: f32 }
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Particle { position: [f32; 4], velocity: [f32; 4] }
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Step { dt: f32, count: u32, pad: [u32; 2] }
 
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -16,6 +22,11 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     star_pipeline: wgpu::RenderPipeline,
+    gravity_pipeline: wgpu::ComputePipeline,
+    gravity_group: wgpu::BindGroup,
+    step_buffer: wgpu::Buffer,
+    star_count: u32,
+    last_time: Option<f32>,
     tone_pipeline: wgpu::RenderPipeline,
     stars_group: wgpu::BindGroup,
     tone_layout: wgpu::BindGroupLayout,
@@ -49,6 +60,40 @@ impl Renderer {
             view_formats: vec![], desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
+        let particles: Vec<Particle> = galaxy.stars.iter().map(|s| {
+            let (x, y, _) = s.position(0.0);
+            // The visual surface warp is applied by the vertex shader.
+            let z = s.height + s.drift * 0.4 * (s.phase * 0.7).sin();
+            let r2 = x*x + y*y;
+            let omega = (0.015 / (r2 + z*z + 0.18_f32.powi(2)).powf(1.5)).sqrt();
+            // Randomize radial and vertical orbital phases to avoid a synchronized
+            // collapse and rebound when the simulation starts.
+            let tangential = 1.0 + 0.06 * s.phase.cos();
+            let radial = 0.10 * s.phase.sin();
+            let vertical = 0.7 * z * omega * (s.phase * 2.3).sin();
+            Particle {
+                position: [x, y, z, 1.0],
+                velocity: [omega * (-y * tangential + x * radial), omega * (x * tangential + y * radial), vertical, 0.0],
+            }
+        }).collect();
+        let particle_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Star positions and velocities"), contents: bytemuck::cast_slice(&particles), usage: wgpu::BufferUsages::STORAGE,
+        });
+        let step_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Gravity step"), contents: bytemuck::bytes_of(&Step { dt: 0.0, count: particles.len() as u32, pad: [0; 2] }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let gravity_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Gravity inputs"), entries: &[
+            wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }, count: None },
+            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+        ] });
+        let gravity_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("Gravity inputs"), layout: &gravity_layout, entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: particle_buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: step_buffer.as_entire_binding() },
+        ] });
+        let gravity_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Gravity"), source: wgpu::ShaderSource::Wgsl(include_str!("gravity.wgsl").into()) });
+        let gravity_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("Gravity"), bind_group_layouts: &[&gravity_layout], push_constant_ranges: &[] });
+        let gravity_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("Gravity"), layout: Some(&gravity_pipeline_layout), module: &gravity_shader, entry_point: "main" });
         let mut stars: Vec<GpuStar> = galaxy.stars.iter().map(|s| GpuStar {
             a: [s.radius, s.angle, s.height, s.brightness],
             b: [s.tint[0], s.tint[1], s.orbit_speed, s.phase],
@@ -70,11 +115,13 @@ impl Renderer {
             label: Some("Star inputs"), entries: &[
                 wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None },
             ],
         });
         let stars_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &stars_layout, entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: star_buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: particle_buffer.as_entire_binding() },
         ] });
         let tone_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Tone mapping input"), entries: &[
             wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
@@ -84,7 +131,7 @@ impl Renderer {
         let star_pipeline = Self::pipeline(&device, &shader, &stars_layout, wgpu::TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE }));
         let tone_pipeline = Self::pipeline(&device, &tone_shader, &tone_layout, format, None);
         let (light, tone_group) = Self::light_target(&device, &config, &tone_layout);
-        Ok(Self { surface, device, queue, config, star_pipeline, tone_pipeline, stars_group, tone_layout, tone_group, light, params, count: stars.len() as u32 })
+        Ok(Self { surface, device, queue, config, star_pipeline, gravity_pipeline, gravity_group, step_buffer, star_count: particles.len() as u32, last_time: None, tone_pipeline, stars_group, tone_layout, tone_group, light, params, count: stars.len() as u32 })
     }
     fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[layout], push_constant_ranges: &[] });
@@ -119,8 +166,17 @@ impl Renderer {
             Err(e) => return Err(e.into()),
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { time, tilt, width: self.config.width as f32, height: self.config.height as f32 }));
+        let dt = self.last_time.map_or(0.0, |previous| (time - previous).clamp(0.0, 0.05));
+        self.last_time = Some(time);
+        self.queue.write_buffer(&self.step_buffer, 0, bytemuck::bytes_of(&Step { dt, count: self.star_count, pad: [0; 2] }));
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Central gravity"), timestamp_writes: None });
+            pass.set_pipeline(&self.gravity_pipeline);
+            pass.set_bind_group(0, &self.gravity_group, &[]);
+            pass.dispatch_workgroups((self.star_count + 127) / 128, 1, 1);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.light, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
             pass.set_pipeline(&self.star_pipeline); pass.set_bind_group(0, &self.stars_group, &[]); pass.draw(0..6, 0..self.count);

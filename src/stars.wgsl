@@ -2,6 +2,8 @@ struct Params { time: f32, tilt: f32, width: f32, height: f32 };
 struct Star { a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32> };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> stars: array<Star>;
+struct Particle { position: vec4<f32>, velocity: vec4<f32> };
+@group(0) @binding(2) var<storage, read> particles: array<Particle>;
 struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec3<f32> };
 @vertex fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOut {
     var corners = array<vec2<f32>, 6>(vec2(-1.,-1.), vec2(1.,-1.), vec2(-1.,1.), vec2(-1.,1.), vec2(1.,-1.), vec2(1.,1.));
@@ -17,18 +19,19 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
         size = 1.5;
     } else {
         let t = p.time;
-        let w = t * s.c.y + s.b.w;
-        let radius = max(s.a.x + s.c.x * (sin(w) - s.c.w), 0.0);
-        let angle = s.a.y + t * s.b.z + 0.015 * sin(w);
-        let sa = sin(angle) * s.d.y - cos(angle) * s.d.x;
-        let ca = cos(angle) * s.d.y + sin(angle) * s.d.x;
-        let ox = radius * ca;
-        let oy = radius * (1.0 - s.d.z) * sa;
-        var x = ox * s.d.y - oy * s.d.x;
-        var y = ox * s.d.x + oy * s.d.y;
+        let particle = particles[instance];
+        if particle.position.w == 0.0 {
+            var hidden: VertexOut;
+            hidden.position = vec4(2.0, 2.0, 0.0, 1.0);
+            hidden.uv = vec2(0.0);
+            hidden.color = vec3(0.0);
+            return hidden;
+        }
+        var x = particle.position.x;
+        var y = particle.position.y;
         let clouds = (sin(x*8.0+1.2)*cos(y*9.0-0.4) + 0.55*sin(x*15.0+y*11.0) + 0.35*cos(y*19.0-x*5.0))*0.5;
         let dust = 1.0 - 0.72 * clamp(clouds + 0.15, 0.0, 1.0);
-        var z = s.a.z + s.c.x * 0.4 * sin(w * 0.7);
+        var z = particle.position.z;
         z += 0.025*sin(x*4.3+y*1.7+0.5+t*0.035)*cos(y*3.1-x*0.8)
             + 0.014*sin(x*7.1-y*4.6+1.3-t*0.021)
             + 0.009*cos(y*8.3+x*2.4-0.6+t*0.027)*sin(x*3.7+y);
@@ -40,7 +43,7 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2
         let vertical = y*cos(p.tilt)-z*sin(p.tilt);
         let perspective = 1.0/(1.8-depth*0.4);
         let scale = min(p.width/960.0, p.height/640.0);
-        screen = vec2(p.width*0.5+x*perspective*700.0*scale, p.height*0.5+vertical*perspective*700.0*scale);
+        screen = vec2(p.width*0.5+x*perspective*580.0*scale, p.height*0.5+vertical*perspective*580.0*scale);
         brightness = s.a.w * (0.8 + 0.2*sin(t*2.0+s.b.w)) * dust;
         tint = vec3(s.b.x, s.b.y, s.c.z);
         size = select(1.8, 2.8, brightness > 0.9) * scale;
