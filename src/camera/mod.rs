@@ -81,6 +81,10 @@ impl Camera {
         self.following || self.orbiting()
     }
 
+    pub fn following(&self) -> bool {
+        self.following
+    }
+
     pub fn toggle_follow(&mut self) {
         self.following = !self.following;
     }

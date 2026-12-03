@@ -92,6 +92,7 @@ impl App {
             self.camera.view(),
             self.time_multiplier,
             tracking_mass,
+            self.camera.following(),
         ) {
             eprintln!("Rendering failed: {err}");
             target.exit();

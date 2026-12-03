@@ -4,7 +4,7 @@ use crate::{
     camera::{MassReadback, Projection, View},
     simulation::{InitialScene, Particle, Simulation},
 };
-use hud::Hud;
+use hud::{Hud, LimitCaption};
 use std::{error::Error, sync::Arc};
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
@@ -40,6 +40,7 @@ pub struct Renderer {
     light: wgpu::TextureView,
     params: wgpu::Buffer,
     hud: wgpu::Buffer,
+    limit_caption: LimitCaption,
     count: u32,
 }
 
@@ -115,7 +116,7 @@ impl Renderer {
         Ok(Self {
             surface, device, queue, config, star_pipeline, simulation, follow, star_count,
             tone_pipeline, stars_group, tone_layout, tone_group, light, params, hud,
-            count,
+            count, limit_caption: LimitCaption::default(),
         })
     }
     fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
@@ -159,7 +160,7 @@ impl Renderer {
 
     pub fn render(
         &mut self, time: f32, camera: View,
-        multiplier: f32, tracking_mass: bool,
+        multiplier: f32, tracking_mass: bool, following: bool,
     ) -> Result<(), Box<dyn Error>> {
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
@@ -184,7 +185,8 @@ impl Renderer {
             pad: 0,
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        let hud = Hud::new([self.config.width, self.config.height], multiplier, limited);
+        let show_limit = self.limit_caption.update(time, limited);
+        let hud = Hud::new([self.config.width, self.config.height], multiplier, show_limit, following);
         self.queue.write_buffer(&self.hud, 0, bytemuck::bytes_of(&hud));
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.light, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });

@@ -13,7 +13,7 @@ Start here to find where a change belongs. [README.md](README.md) describes how 
 | Simulation speed, integration, or gravity performance | [simulation module](src/simulation/mod.rs), `Simulation::advance` and `step`; [gravity.wgsl](src/simulation/gravity.wgsl) | [app.rs](src/app.rs) owns the requested speed range. `LIMIT` reflects the step budget. |
 | Spark density, trigger distance, lifetime, or brightness | [sparks.rs](src/simulation/sparks.rs) sets the sample rates; [sparks.wgsl](src/simulation/sparks.wgsl) finds encounters and ages lights | [stars.wgsl](src/render/stars.wgsl) draws spark color, size, and fade from the remaining lifetime. |
 | GPU initialization, window surface, or render pass order | [render module](src/render/mod.rs), `Renderer::new`, `resize`, and `render` | Modifying a shader binding also requires checking the host layout and bind group. |
-| Tone mapping or multiplier overlay | [tonemap.wgsl](src/render/tonemap.wgsl); [hud.rs](src/render/hud.rs), `Hud::new` and the glyph table | [render module](src/render/mod.rs) binds the HDR texture and the HUD uniform. |
+| Tone mapping or status overlay | [tonemap.wgsl](src/render/tonemap.wgsl); [hud.rs](src/render/hud.rs), `Hud::new`, `LimitCaption`, and the glyph table | The render module holds `LIMIT` across intermittent slow frames. `FOLLOW` reflects the automatic camera mode, independently of manual orbit tracking. |
 
 ## Startup and frame flow
 

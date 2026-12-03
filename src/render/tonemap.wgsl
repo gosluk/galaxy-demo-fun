@@ -1,7 +1,7 @@
 @group(0) @binding(0) var light: texture_2d<f32>;
 
 struct Hud {
-    glyphs: array<vec4<u32>, 4>,
+    glyphs: array<vec4<u32>, 5>,
     viewport: vec2<u32>,
     count: u32,
 }
