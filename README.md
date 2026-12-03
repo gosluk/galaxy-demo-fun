@@ -1,6 +1,6 @@
 # Galaxy
 
-A small 1990s-inspired rotating spiral galaxy rendered in a resizable window with minifb.
+A small 1990s-inspired rotating galaxy rendered in a resizable window with minifb.
 
 Run with Cargo:
 
@@ -8,4 +8,4 @@ Run with Cargo:
 cargo run --release
 ```
 
-Press Escape or close the window to exit. On Linux, minifb requires a graphical desktop and its X11 or Wayland development libraries.
+Hold the left mouse button and drag up or down to tilt the camera. Press Escape or close the window to exit. On Linux, minifb requires a graphical desktop and its X11 or Wayland development libraries.

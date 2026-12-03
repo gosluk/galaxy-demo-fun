@@ -16,16 +16,17 @@ impl Renderer {
         &self.buffer
     }
 
-    pub fn render(&mut self, galaxy: &Galaxy, time: f32) {
+    pub fn render(&mut self, galaxy: &Galaxy, time: f32, tilt: f32) {
         self.buffer.fill(0x020310);
         for star in &galaxy.background {
             self.add_pixel(star.x as i32, star.y as i32, [120.0, 150.0, 220.0], star.brightness);
         }
+        let (sin_tilt, cos_tilt) = tilt.sin_cos();
         for star in &galaxy.stars {
             let (x, y, height) = star.position(time);
             // Tilt the galaxy disc and project it with a gentle perspective.
-            let depth = y * 0.7 + height * 0.7;
-            let vertical = y * 0.48 - height * 0.88;
+            let depth = y * sin_tilt + height * cos_tilt;
+            let vertical = y * cos_tilt - height * sin_tilt;
             let perspective = 1.0 / (1.8 - depth * 0.4);
             let sx = (WIDTH as f32 * 0.5 + x * perspective * 700.0) as i32;
             let sy = (HEIGHT as f32 * 0.5 + vertical * perspective * 700.0) as i32;
