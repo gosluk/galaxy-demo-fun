@@ -19,7 +19,7 @@ impl Renderer {
     pub fn render(&mut self, galaxy: &Galaxy, time: f32, tilt: f32) {
         self.buffer.fill(0x020310);
         for star in &galaxy.background {
-            self.add_pixel(star.x as i32, star.y as i32, [120.0, 150.0, 220.0], star.brightness);
+            self.draw_star(star.x as f32, star.y as f32, [120.0, 150.0, 220.0], star.brightness);
         }
         let (sin_tilt, cos_tilt) = tilt.sin_cos();
         // The galaxy gently rocks around X and Y, with a smaller Z rotation.
@@ -38,8 +38,8 @@ impl Renderer {
             let depth = y * sin_tilt + height * cos_tilt;
             let vertical = y * cos_tilt - height * sin_tilt;
             let perspective = 1.0 / (1.8 - depth * 0.4);
-            let sx = (WIDTH as f32 * 0.5 + x * perspective * 700.0) as i32;
-            let sy = (HEIGHT as f32 * 0.5 + vertical * perspective * 700.0) as i32;
+            let sx = WIDTH as f32 * 0.5 + x * perspective * 700.0;
+            let sy = HEIGHT as f32 * 0.5 + vertical * perspective * 700.0;
             let twinkle = 0.8 + 0.2 * (time * 2.0 + star.phase).sin();
             let brightness = star.brightness * twinkle * (0.65 + (1.0 - star.radius) * 0.7);
             let core = (-star.radius * 6.0).exp();
@@ -48,12 +48,31 @@ impl Renderer {
                 star.tint[1] + (220.0 - star.tint[1]) * core,
                 star.tint[2] + (185.0 - star.tint[2]) * core,
             ];
-            self.add_pixel(sx, sy, tint, brightness);
-            if brightness > 0.55 {
-                for (dx, dy, glow) in [(-1, 0, 0.18), (1, 0, 0.18), (0, -1, 0.18), (0, 1, 0.18)] {
-                    self.add_pixel(sx + dx, sy + dy, tint, brightness * glow);
-                }
-            }
+            self.draw_star(sx, sy, tint, brightness);
+        }
+    }
+
+    // Distribute the core between pixels for smooth movement, with a faint halo.
+    fn draw_star(&mut self, x: f32, y: f32, color: [f32; 3], brightness: f32) {
+        if x < -2.0 || y < -2.0 || x >= WIDTH as f32 + 1.0 || y >= HEIGHT as f32 + 1.0 {
+            return;
+        }
+        let left = x.floor() as i32;
+        let top = y.floor() as i32;
+        let fx = x - left as f32;
+        let fy = y - top as f32;
+        for (dx, dy, weight) in [
+            (0, 0, (1.0 - fx) * (1.0 - fy)),
+            (1, 0, fx * (1.0 - fy)),
+            (0, 1, (1.0 - fx) * fy),
+            (1, 1, fx * fy),
+        ] {
+            self.add_pixel(left + dx, top + dy, color, brightness * weight * 0.85);
+        }
+        let cx = x.round() as i32;
+        let cy = y.round() as i32;
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            self.add_pixel(cx + dx, cy + dy, color, brightness * 0.07);
         }
     }
 
