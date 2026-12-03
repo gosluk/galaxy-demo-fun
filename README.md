@@ -2,11 +2,10 @@
 
 A little 1990s-inspired rotating spiral galaxy for a true-color terminal.
 
-Compile and run with Rust:
+Run with Cargo:
 
 ```sh
-rustc -O main.rs -o galaxy
-./galaxy
+cargo run --release
 ```
 
 Press Ctrl+C to exit. A Unicode-capable terminal gives the best result.
