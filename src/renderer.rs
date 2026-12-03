@@ -22,8 +22,18 @@ impl Renderer {
             self.add_pixel(star.x as i32, star.y as i32, [120.0, 150.0, 220.0], star.brightness);
         }
         let (sin_tilt, cos_tilt) = tilt.sin_cos();
+        // The galaxy gently rocks around X and Y, with a smaller Z rotation.
+        let (sx_rot, cx_rot) = (0.08 * (time * 0.10).sin()).sin_cos();
+        let (sy_rot, cy_rot) = (0.05 * (time * 0.10).cos()).sin_cos();
+        let (sz_rot, cz_rot) = (0.025 * (time * 0.07).sin()).sin_cos();
         for star in &galaxy.stars {
             let (x, y, height) = star.position(time);
+            let y1 = y * cx_rot - height * sx_rot;
+            let z1 = y * sx_rot + height * cx_rot;
+            let x2 = x * cy_rot + z1 * sy_rot;
+            let height = -x * sy_rot + z1 * cy_rot;
+            let x = x2 * cz_rot - y1 * sz_rot;
+            let y = x2 * sz_rot + y1 * cz_rot;
             // Tilt the galaxy disc and project it with a gentle perspective.
             let depth = y * sin_tilt + height * cos_tilt;
             let vertical = y * cos_tilt - height * sin_tilt;
