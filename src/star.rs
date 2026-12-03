@@ -38,37 +38,38 @@ impl Random {
 impl Star {
     pub fn random(random: &mut Random) -> Self {
         // Spread stars in every direction, with a modest concentration toward the center.
-        let radius = random.next().powf(0.85);
+        let radius = random.next().powf(0.75);
         let angle = random.next() * TAU;
         let tint = match (random.next() * 4.0) as u8 {
-            0 => [110.0, 150.0, 255.0],
-            1 => [180.0, 120.0, 255.0],
-            2 => [110.0, 205.0, 255.0],
-            _ => [255.0, 205.0, 155.0],
+            0 => [100.0, 150.0, 255.0],
+            1 => [180.0, 165.0, 255.0],
+            2 => [145.0, 195.0, 255.0],
+            _ => [255.0, 195.0, 115.0],
         };
         let core = (-radius * 6.0).exp();
         let tint = [
             tint[0] + (255.0 - tint[0]) * core,
-            tint[1] + (220.0 - tint[1]) * core,
-            tint[2] + (185.0 - tint[2]) * core,
+            tint[1] + (190.0 - tint[1]) * core,
+            tint[2] + (115.0 - tint[2]) * core,
         ];
         let mut star = Self {
             radius,
             angle,
             // A soft, shallow bulge fades gradually into the outer disc.
             height: (random.next() + random.next() + random.next() - 1.5)
-                * (0.025 + 0.09 * (-radius * 3.0).exp()),
+                * (0.025 + 0.09 * (-radius * 3.0).exp())
+                * (radius / (radius + 0.05)),
             brightness: (0.08 + random.next().powf(1.8) * 1.35) * (0.65 + (1.0 - radius) * 0.7),
             tint,
             phase: random.next() * TAU,
             phase_sin: 0.0,
             // Angular speed decreases with distance; keep only a small variation.
             orbit_speed: (0.08 + 0.30 * (1.0 - radius)) * (0.95 + random.next() * 0.1),
-            drift: 0.005 + random.next() * 0.02,
+            drift: (0.005 + random.next() * 0.02).min(radius * 0.3),
             wobble_speed: 0.2 + random.next() * 0.6,
             orbit_axis_sin: 0.0,
             orbit_axis_cos: random.next() * TAU,
-            orbit_flattening: 0.03 + random.next() * 0.15,
+            orbit_flattening: (0.03 + random.next() * 0.15) * (radius / (radius + 0.12)),
         };
         star.phase_sin = star.phase.sin();
         (star.orbit_axis_sin, star.orbit_axis_cos) = star.orbit_axis_cos.sin_cos();
