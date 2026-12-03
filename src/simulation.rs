@@ -1,9 +1,10 @@
 use wgpu::util::DeviceExt;
 
 use crate::galaxy::InitialScene;
+use crate::sparks::Sparks;
 
 const DT: f64 = 1.0 / 30.0;
-const PLAYBACK_RATE: f64 = 0.55;
+const PLAYBACK_RATE: f64 = 0.48;
 const GRID_SIZE: u32 = 33;
 const WORKGROUP: u32 = 128;
 pub const SOFTENING: f32 = 0.22;
@@ -35,6 +36,7 @@ struct SimulationParams {
 
 pub struct Simulation {
     pub stars: wgpu::Buffer,
+    pub sparks: Sparks,
     mass_pipeline: wgpu::ComputePipeline,
     field_pipeline: wgpu::ComputePipeline,
     star_pipeline: wgpu::ComputePipeline,
@@ -116,8 +118,9 @@ impl Simulation {
         let pipeline = |entry_point| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry_point), layout: Some(&pipeline_layout), module: &shader, entry_point,
         });
+        let sparks = Sparks::new(device, &stars, star_count, DT as f32);
         Self {
-            stars, mass_pipeline: pipeline("update_mass"), field_pipeline: pipeline("sample_field"),
+            stars, sparks, mass_pipeline: pipeline("update_mass"), field_pipeline: pipeline("sample_field"),
             star_pipeline: pipeline("update_stars"), groups, mass_count, star_count,
             mass_read: 0, last_time: None, remainder: 0.0,
         }
@@ -145,6 +148,8 @@ impl Simulation {
         pass.dispatch_workgroups(GRID_SIZE.pow(3).div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.star_pipeline);
         pass.dispatch_workgroups(self.star_count.div_ceil(WORKGROUP), 1, 1);
+        drop(pass);
+        self.sparks.step(encoder);
         self.mass_read = 1 - self.mass_read;
     }
 }

@@ -44,6 +44,10 @@ impl InitialScene {
         };
         scene.seed(&primary, &mut random, 512, 192, 260_000);
         scene.seed(&secondary, &mut random, 384, 128, 58_000);
+        // Keep the original mass samples and bulk orbit when adding tracers.
+        let mut extra = Random(0x1995_fe75);
+        scene.seed_tracers(&primary, &mut extra, 260_000);
+        scene.seed_tracers(&secondary, &mut extra, 58_000);
 
         // Directions on the sky sphere are stored after the simulated stars.
         scene.appearance.extend((0..12_000).map(|_| {
@@ -86,7 +90,11 @@ impl InitialScene {
             }
         }
 
-        for _ in 0..star_count {
+        self.seed_tracers(group, random, star_count);
+    }
+
+    fn seed_tracers(&mut self, group: &Progenitor, random: &mut Random, count: usize) {
+        for _ in 0..count {
             let (particle, color) = group.disc_particle(random);
             self.stars.push(particle);
             self.appearance.push(color);
@@ -131,7 +139,7 @@ impl Progenitor {
 
         let warmth = (-radius / (0.85 * self.disc_scale)).exp();
         let variation = random.unit();
-        let brightness = 0.05 + 1.28 * random.unit().powf(2.5);
+        let brightness = 0.5 * (0.05 + 1.28 * random.unit().powf(2.5));
         let color = [
             self.tint[0] * (0.43 + 0.50 * warmth + 0.16 * variation),
             self.tint[1] * (0.53 + 0.22 * warmth + 0.14 * variation),
