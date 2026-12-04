@@ -2,6 +2,8 @@ use std::sync::mpsc::{self, Receiver};
 
 use crate::simulation::MassSample;
 
+use super::dot;
+
 const SAMPLE_INTERVAL: f32 = 0.10;
 
 pub struct MassReadback {
@@ -126,8 +128,4 @@ fn percentile(values: impl Iterator<Item = (f32, f32)>, fraction: f32) -> f32 {
 
 fn radius_squared(p: [f32; 4], center: [f32; 3]) -> f32 {
     (0..3).map(|i| (p[i] - center[i]).powi(2)).sum()
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

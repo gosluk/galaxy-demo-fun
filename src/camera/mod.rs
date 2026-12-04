@@ -32,7 +32,6 @@ impl Projection {
     }
 }
 
-const MAX_CAMERA_PITCH: f32 = 1.55;
 const ORBIT_DIRECTIONS: [(&str, i32, i32); 8] = [
     ("a", -1, 0),
     ("d", 1, 0),
@@ -45,8 +44,7 @@ const ORBIT_DIRECTIONS: [(&str, i32, i32); 8] = [
 ];
 
 pub struct Camera {
-    yaw: f32,
-    pitch: f32,
+    axes: [[f32; 3]; 3],
     following: bool,
     position: [f32; 3],
     keys: [bool; 4],
@@ -60,8 +58,7 @@ pub struct Camera {
 impl Camera {
     pub fn new() -> Self {
         Self {
-            yaw: 0.0,
-            pitch: 0.0,
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             following: false,
             position: [0.0, 0.0, -3.65],
             keys: [false; 4],
@@ -74,7 +71,7 @@ impl Camera {
     }
 
     pub fn view(&self) -> View {
-        View { position: self.position, axes: self.axes() }
+        View { position: self.position, axes: self.axes }
     }
 
     pub fn tracking_mass(&self) -> bool {
@@ -112,19 +109,39 @@ impl Camera {
         }
     }
 
-    fn axes(&self) -> [[f32; 3]; 3] {
-        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
-        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
-        [
-            [cos_yaw, 0.0, -sin_yaw],
-            [-sin_yaw * sin_pitch, cos_pitch, -cos_yaw * sin_pitch],
-            [sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch],
-        ]
+    fn turn(&mut self, horizontal: f32, vertical: f32) {
+        let angle = horizontal.hypot(vertical);
+        if angle == 0.0 { return; }
+
+        // Rotate the whole camera frame in the plane of forward and the requested
+        // direction. Carrying the frame through the poles keeps the view continuous.
+        let [right, down, forward] = self.axes;
+        let x = horizontal / angle;
+        let y = vertical / angle;
+        let tangent: [f32; 3] = std::array::from_fn(|i| x * right[i] + y * down[i]);
+        let (sin, cos) = angle.sin_cos();
+        let new_forward = unit(std::array::from_fn(|i| cos * forward[i] + sin * tangent[i]));
+        let new_down = std::array::from_fn(|i| down[i] + y * ((cos - 1.0) * tangent[i] - sin * forward[i]));
+        let new_right = unit(cross(new_down, new_forward));
+        self.axes = [new_right, cross(new_forward, new_right), new_forward];
+    }
+
+    fn aim(&mut self, direction: [f32; 3]) {
+        let [right, down, forward] = self.axes;
+        let x = dot(direction, right);
+        let y = dot(direction, down);
+        let sideways = x.hypot(y);
+        let along = dot(direction, forward);
+        if sideways > 1e-6 {
+            let scale = sideways.atan2(along) / sideways;
+            self.turn(x * scale, y * scale);
+        } else if along < 0.0 {
+            self.turn(std::f32::consts::PI, 0.0);
+        }
     }
 
     fn translate(&mut self, right: f32, down: f32, forward: f32) {
-        let axes = self.axes();
-        for (axis, amount) in axes.iter().zip([right, down, forward]) {
+        for (axis, amount) in self.axes.iter().zip([right, down, forward]) {
             for (coordinate, component) in self.position.iter_mut().zip(axis) {
                 *coordinate += amount * component;
             }
@@ -171,14 +188,11 @@ impl Camera {
 
     fn orbit(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection) {
         let radius = self.orbit_radius.unwrap_or_else(|| {
-            let [x, y, z] = std::array::from_fn(|i| self.orbit_center[i] - self.position[i]);
-            let horizontal = x.hypot(z);
-            let distance = horizontal.hypot(y);
+            let direction: [f32; 3] = std::array::from_fn(|i| self.orbit_center[i] - self.position[i]);
+            let [x, y, z] = direction;
+            let distance = x.hypot(y).hypot(z);
             if distance > 1e-5 {
-                if horizontal > 1e-5 {
-                    self.yaw = x.atan2(z);
-                }
-                self.pitch = y.atan2(horizontal);
+                self.aim(direction.map(|component| component / distance));
             }
             distance.max(0.12)
         });
@@ -192,10 +206,9 @@ impl Camera {
         let azimuth = azimuth.signum() as f32;
         let elevation = elevation.signum() as f32;
         let step = 0.85 * dt / azimuth.hypot(elevation).max(1.0);
-        self.yaw = (self.yaw - azimuth * step).rem_euclid(std::f32::consts::TAU);
-        self.pitch = (self.pitch + elevation * step).clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+        self.turn(-azimuth * step, elevation * step);
 
-        let axes = self.axes();
+        let axes = self.axes;
         let radius = match framing.filter(|_| self.following) {
             Some(frame) => radius + (frame.distance(axes, projection.clip_per_unit) - radius) * (1.0 - (-6.0 * dt).exp()),
             None => radius,
@@ -215,7 +228,7 @@ impl Camera {
             self.orbit(dt, framing, projection);
         } else if self.following {
             if let Some(frame) = framing {
-                self.ease_to(frame.position(self.axes(), projection.clip_per_unit), dt);
+                self.ease_to(frame.position(self.axes, projection.clip_per_unit), dt);
             }
         } else {
             self.advance(dt);
@@ -232,10 +245,21 @@ impl Camera {
     pub fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
         if !self.dragging { return; }
         if let Some(previous) = self.previous {
-            self.yaw += (position.x - previous.x) as f32 * 0.003;
-            self.pitch = (self.pitch + (position.y - previous.y) as f32 * 0.003)
-                .clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+            self.turn((position.x - previous.x) as f32 * 0.003, (position.y - previous.y) as f32 * 0.003);
         }
         self.previous = Some(position);
     }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn unit(vector: [f32; 3]) -> [f32; 3] {
+    let length = dot(vector, vector).sqrt();
+    vector.map(|component| component / length)
 }
