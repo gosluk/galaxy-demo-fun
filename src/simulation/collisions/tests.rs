@@ -491,7 +491,7 @@ fn gravity_and_camera_include_halo_black_holes_and_distant_stars() {
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
     });
     let dt = 1.0 / 30.0;
-    let gravity = Gravity::new(&device, &bodies, &motion, initial.len() as u32, dt);
+    let gravity = Gravity::new(&device, &bodies, &motion, initial.len() as u32, dt, Default::default());
     let sample = readback_buffer(&device, gravity.camera_mass_size());
     let paths = readback_buffer(&device, motion.size());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -532,19 +532,20 @@ fn escaped_stars_leave_the_simulation_and_population_counts() {
         eprintln!("Skipping star removal GPU test without a graphics adapter");
         return;
     };
-    use crate::simulation::{InitialScene, MassSample, Simulation};
+    use crate::simulation::{InitialScene, MassSample, Simulation, StarRetention};
 
     let rules = StellarRules::new(2.7e-8);
     let core = Body::new([124.0, 0.0, 0.0], [0.0; 3], 0.05);
-    let inside = star(rules, 124.0, 99.8, 0.0, 1.0);
-    let outside = star(rules, 124.0, 100.2, 0.0, 1.0);
+    let inside = star(rules, 124.0, 39.8, 0.0, 1.0);
+    let outside = star(rules, 124.0, 40.2, 0.0, 1.0);
     // These overlap, but they are outside the cutoff from the moving system's center.
     let near_origin = star(rules, 2.0, 0.0, 0.0, 1.0);
     let mut hole = black_hole(rules, 124.0, -114.0, 1.0);
     hole.spin = [0.0; 4];
-    let scene = InitialScene {
+    let mut scene = InitialScene {
         bodies: vec![core, inside, outside, near_origin, near_origin, hole],
         sky: Vec::new(),
+        star_retention: StarRetention::Radius(40.0),
         stellar_rules: rules,
     };
     let sim = Simulation::new(&device, &queue, &scene, CollisionStats::initial(&scene.bodies));
@@ -575,6 +576,16 @@ fn escaped_stars_leave_the_simulation_and_population_counts() {
         stats_out.unmap();
         mass_out.unmap();
     }
+
+    scene.star_retention = StarRetention::Unlimited;
+    let sim = Simulation::new(&device, &queue, &scene, CollisionStats::initial(&scene.bodies));
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    sim.step(&mut encoder);
+    encoder.copy_buffer_to_buffer(&sim.bodies, 0, &body_out, 0, body_out.size());
+    queue.submit([encoder.finish()]);
+    let bodies = readback::<Body>(&device, &body_out);
+    assert_eq!(bodies[2].position_mass[3], outside.position_mass[3]);
+    assert!(bodies[3..5].iter().any(|body| body.position_mass[3] > 0.0));
 }
 
 #[test]
@@ -600,7 +611,7 @@ fn gravity_combines_dense_leaf_shards_and_rebuilds_traversal_links() {
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
     });
     let dt = 1.0 / 30.0;
-    let gravity = Gravity::new(&device, &bodies, &motion, input.len() as u32, dt);
+    let gravity = Gravity::new(&device, &bodies, &motion, input.len() as u32, dt, Default::default());
     let path = readback_buffer(&device, 32);
     let mass_samples = readback_buffer(&device, gravity.camera_mass_size());
 

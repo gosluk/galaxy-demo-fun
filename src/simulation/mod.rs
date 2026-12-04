@@ -38,9 +38,31 @@ impl Body {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StarRetention {
+    Radius(f32),
+    Unlimited,
+}
+
+impl Default for StarRetention {
+    fn default() -> Self {
+        Self::Radius(100.0)
+    }
+}
+
+impl StarRetention {
+    fn radius_squared(self) -> f32 {
+        match self {
+            Self::Radius(radius) => radius * radius,
+            Self::Unlimited => f32::INFINITY,
+        }
+    }
+}
+
 pub struct InitialScene {
     pub bodies: Vec<Body>,
     pub sky: Vec<[f32; 4]>,
+    pub star_retention: StarRetention,
     stellar_rules: StellarRules,
 }
 
@@ -49,6 +71,7 @@ impl InitialScene {
         Self {
             bodies: Vec::with_capacity(body_capacity),
             sky: Vec::new(),
+            star_retention: StarRetention::default(),
             stellar_rules: StellarRules::new(reference_mass),
         }
     }
@@ -115,7 +138,7 @@ impl Simulation {
             label: Some("Swept body paths"), size: u64::from(capacity) * 32,
             usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
         });
-        let gravity = Gravity::new(device, &bodies, &motion, capacity, DT as f32);
+        let gravity = Gravity::new(device, &bodies, &motion, capacity, DT as f32, scene.star_retention);
         let collisions = Collisions::new(
             device, &bodies, &motion, capacity, initial_stats, scene.stellar_rules, DT as f32,
         );

@@ -1,5 +1,5 @@
 use super::{
-    discs::{orient, seed_discs, Progenitor},
+    discs::{orient, seed_discs, Progenitor, Rotation},
     orbits::{barycentric, State},
     require_no_options, Scenario,
 };
@@ -39,6 +39,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
             disc_scale: 0.90,
             tilt,
             roll,
+            rotation: Rotation::Forward,
             tint: [1.0, 0.85, 0.68],
             center: giant.position,
             velocity: giant.velocity,
@@ -52,6 +53,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
             disc_scale: 0.10,
             tilt: tilt + 87.0_f32.to_radians(),
             roll,
+            rotation: Rotation::Forward,
             tint: [0.62, 0.84, 1.0],
             center: dwarf.position,
             velocity: dwarf.velocity,

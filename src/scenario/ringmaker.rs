@@ -1,5 +1,5 @@
 use super::{
-    discs::{seed_discs, Progenitor},
+    discs::{seed_discs, Progenitor, Rotation},
     orbits::{barycentric, State},
     require_no_options, Scenario,
 };
@@ -34,6 +34,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
         disc_scale: 0.45,
         tilt: 0.18,
         roll: -0.17,
+        rotation: Rotation::Forward,
         tint: [0.84, 0.94, 1.0],
         center: galaxy.position,
         velocity: galaxy.velocity,

@@ -1,6 +1,6 @@
 use super::{
     black_holes::spinning_hole,
-    discs::{orient, seed_discs, CentralMass, Progenitor},
+    discs::{orient, seed_discs, CentralMass, Progenitor, Rotation},
     orbits::{barycentric, State},
     require_no_options, Scenario,
 };
@@ -44,6 +44,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
             disc_scale: 0.48,
             tilt: 1.44,
             roll: -0.16,
+            rotation: Rotation::Forward,
             tint: [0.78, 0.89, 1.0],
             center: primary.position,
             velocity: primary.velocity,
@@ -60,6 +61,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
             disc_scale: 0.44,
             tilt: 1.23,
             roll: 1.0,
+            rotation: Rotation::Forward,
             tint: [1.0, 0.87, 0.75],
             center: companion.position,
             velocity: companion.velocity,

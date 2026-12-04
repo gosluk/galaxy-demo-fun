@@ -1,14 +1,13 @@
 use std::num::NonZeroU64;
 use wgpu::util::DeviceExt;
 
-use super::{body_shader, MassSample, SOFTENING, WORKGROUP};
+use super::{body_shader, MassSample, StarRetention, SOFTENING, WORKGROUP};
 
 const TREE_DEPTH: u32 = 6;
 const FOLLOW_DEPTH: u32 = 5;
 const FIELD_SIZE: u32 = 33;
 const FIELD_CELL: f32 = 0.30;
 const BIN_SHARDS: u32 = 16;
-const STAR_RETENTION_RADIUS: f32 = 100.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -46,13 +45,16 @@ const fn level_start(depth: u32) -> u32 {
 }
 
 impl Gravity {
-    pub(super) fn new(device: &wgpu::Device, bodies: &wgpu::Buffer, motion: &wgpu::Buffer, count: u32, dt: f32) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device, bodies: &wgpu::Buffer, motion: &wgpu::Buffer, count: u32, dt: f32,
+        star_retention: StarRetention,
+    ) -> Self {
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Gravity parameters"),
             contents: bytemuck::bytes_of(&Params {
                 dt, body_count: count, field_size: FIELD_SIZE, leaf_resolution: 1 << TREE_DEPTH,
                 cell_size: FIELD_CELL, softening_squared: SOFTENING * SOFTENING, bin_shards: BIN_SHARDS,
-                star_retention_radius_squared: STAR_RETENTION_RADIUS * STAR_RETENTION_RADIUS,
+                star_retention_radius_squared: star_retention.radius_squared(),
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });

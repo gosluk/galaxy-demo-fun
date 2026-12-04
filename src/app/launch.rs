@@ -1,4 +1,5 @@
 use crate::scenario::{Scenario, AVAILABLE, DEFAULT};
+use crate::simulation::StarRetention;
 
 pub(super) enum Launch {
     Help,
@@ -6,6 +7,7 @@ pub(super) enum Launch {
     Run {
         scenario: &'static Scenario,
         options: Vec<String>,
+        star_retention: Option<StarRetention>,
     },
 }
 
@@ -26,6 +28,7 @@ impl Launch {
 
         let mut scenario = None;
         let mut options = Vec::new();
+        let mut star_retention = None;
         let mut args = first.into_iter().chain(args);
         while let Some(arg) = args.next() {
             if arg == "--scenario" {
@@ -45,6 +48,12 @@ impl Launch {
                             format!("Unknown scenario {id:?}. Run galaxy --list-scenarios to see available scenarios.")
                         })?,
                 );
+            } else if arg == "--retention-radius" {
+                if star_retention.is_some() {
+                    return Err("--retention-radius can only be specified once".into());
+                }
+                let value = args.next().ok_or("--retention-radius requires a distance or off")?;
+                star_retention = Some(parse_retention_radius(&value)?);
             } else {
                 options.push(arg);
             }
@@ -53,14 +62,28 @@ impl Launch {
         Ok(Self::Run {
             scenario: scenario.unwrap_or(DEFAULT),
             options,
+            star_retention,
         })
     }
 }
 
+fn parse_retention_radius(value: &str) -> Result<StarRetention, String> {
+    if value == "off" {
+        return Ok(StarRetention::Unlimited);
+    }
+    value.parse::<f32>().ok().filter(|&radius| {
+        let squared = radius * radius;
+        radius > 0.0 && squared > 0.0 && squared.is_finite()
+    })
+    .map(StarRetention::Radius)
+    .ok_or_else(|| "--retention-radius must be a positive distance in simulation units, or off".into())
+}
+
 pub(super) fn print_help() {
-    println!("Usage: galaxy [--scenario <name>] [scenario options]");
+    println!("Usage: galaxy [--scenario <name>] [--retention-radius <units|off>] [scenario options]");
     println!("       galaxy --list-scenarios");
     println!("       galaxy --help");
+    println!("\n--retention-radius overrides the scenario's star-removal distance from the center of mass.");
     println!("\nScenario options:");
     for scenario in AVAILABLE {
         if !scenario.options.is_empty() {
@@ -96,11 +119,12 @@ mod tests {
             &["--impact", "0.85", "--scenario", "base"],
         ];
         for args in cases {
-            let Launch::Run { scenario, options } = parse(args).unwrap() else {
+            let Launch::Run { scenario, options, star_retention } = parse(args).unwrap() else {
                 panic!("Expected a scenario launch");
             };
             assert_eq!(scenario.id, "base");
             assert_eq!(options, ["--impact", "0.85"]);
+            assert_eq!(star_retention, None);
         }
     }
 
@@ -110,5 +134,26 @@ mod tests {
         assert!(parse(&["--scenario"]).is_err());
         assert!(parse(&["--scenario", "--impact", "0.85"]).is_err());
         assert!(parse(&["--scenario", "base", "--scenario", "base"]).is_err());
+    }
+
+    #[test]
+    fn parses_retention_override_without_consuming_scenario_options() {
+        for (value, expected) in [("240.5", StarRetention::Radius(240.5)), ("off", StarRetention::Unlimited)] {
+            let args = ["--impact", "0.85", "--retention-radius", value, "--scenario", "base"];
+            let Launch::Run { options, star_retention, .. } = parse(&args).unwrap() else {
+                panic!("Expected a scenario launch");
+            };
+            assert_eq!(options, ["--impact", "0.85"]);
+            assert_eq!(star_retention, Some(expected));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_retention_overrides() {
+        for value in ["0", "-1", "NaN", "inf", "1e30", "1e-30"] {
+            assert!(parse(&["--retention-radius", value]).is_err(), "{value}");
+        }
+        assert!(parse(&["--retention-radius"]).is_err());
+        assert!(parse(&["--retention-radius", "off", "--retention-radius", "100"]).is_err());
     }
 }

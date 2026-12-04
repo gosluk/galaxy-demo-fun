@@ -22,6 +22,7 @@ The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to
 | `double-hole-binary` | Two orbiting supermassive black holes with different spin axes and two plumes each. |
 | `active-galaxy` | Two mid-sized galaxies with 450,000 stars between them make a grazing encounter. Each has an enormous central black hole with two dense red jets along its own disc axis. |
 | `ringmaker` | A fast, invisible interloper passes through a face-on disc near its center, disturbing the stellar orbits and driving an outward ripple. |
+| `triple-encounter` | Two mid-sized discs collide at a steep angle while rotating in opposite directions. A much larger galaxy approaches from the distance for a second encounter. |
 
 The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera, scroll to move forward or backward, hold the arrow keys to move sideways or vertically, and press Escape to exit. The app prints the graphics adapter at startup. Software Vulkan can make simulation time pass more slowly than wall-clock time.
 
@@ -41,8 +42,8 @@ A star that reaches 20 times the initial mean stellar mass becomes a black hole,
 
 Spinning black holes can independently eject tiny red stars in narrow cones around either spin pole. A newly formed black hole rarely emits. The rate quadruples for each additional collapse mass up to a simulation cap. The binary scenarios use more frequent, brighter ejecta that stay visible longer. `active-galaxy` uses a higher-density jet profile and an extra reserve of particle slots. Each ejection removes a small amount of mass and spin from the black hole and gives it a slight recoil.
 
-Stars more than 100 simulation units from the current center of mass disappear. The cutoff includes stars ejected by jets and leaves black holes and dark matter in the simulation.
+Stars disappear beyond the scenario's retention radius from the current center of mass. The default is 100 simulation units, and `triple-encounter` uses 300. Use `--retention-radius 500` to set a different distance or `--retention-radius off` to disable star removal. The cutoff includes stars ejected by jets and leaves black holes and dark matter in the simulation.
 
-Ordinary stars gradate from deep red through orange and gold to white as their radius increases. Their light accumulates with a soft bloom on bright regions. Near passes can make small sparks, and direct star–star collisions produce bright yellow flashes with expanding rings. Both galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
+Ordinary stars gradate from deep red through orange and gold to white as their radius increases. Their light accumulates with a soft bloom on bright regions. Near passes can make small sparks, and direct star–star collisions produce bright yellow flashes with expanding rings. Galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
 
 For repository structure and editing guidance, see the [code map](CODE_MAP.md).

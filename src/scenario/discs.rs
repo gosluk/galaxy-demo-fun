@@ -14,9 +14,15 @@ pub(super) struct Progenitor {
     pub disc_scale: f32,
     pub tilt: f32,
     pub roll: f32,
+    pub rotation: Rotation,
     pub tint: [f32; 3],
     pub center: [f32; 3],
     pub velocity: [f32; 3],
+}
+
+pub(super) enum Rotation {
+    Forward,
+    Reverse,
 }
 
 pub(super) struct CentralMass {
@@ -131,6 +137,10 @@ impl Progenitor {
         }
         let omega = omega_squared.sqrt();
         let tangential = radius * omega * (1.0 + 0.07 * random.centered());
+        let tangential = match self.rotation {
+            Rotation::Forward => tangential,
+            Rotation::Reverse => -tangential,
+        };
         let radial = 0.08 * radius * omega * random.centered();
         let velocity = [radial * cos - tangential * sin, radial * sin + tangential * cos, thickness * omega * random.centered()];
         let position = self.orient([radius * cos, radius * sin, z]);

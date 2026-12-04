@@ -1,5 +1,5 @@
 use super::{
-    discs::{seed_discs, Progenitor},
+    discs::{seed_discs, Progenitor, Rotation},
     Scenario,
 };
 use crate::simulation::InitialScene;
@@ -45,6 +45,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
             disc_scale: 0.34,
             tilt: 0.94,
             roll: 0.11,
+            rotation: Rotation::Forward,
             tint: [1.0, 1.0, 0.91],
             center: separation.map(|axis| axis * -0.35),
             velocity: relative_velocity.map(|axis| axis * -0.35),
@@ -58,6 +59,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
             disc_scale: 0.24,
             tilt: 0.61,
             roll: -0.39,
+            rotation: Rotation::Forward,
             tint: [0.79, 0.92, 1.0],
             center: separation.map(|axis| axis * 0.65),
             velocity: relative_velocity.map(|axis| axis * 0.65),

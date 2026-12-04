@@ -218,7 +218,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             launch::print_scenarios();
             return Ok(());
         }
-        Launch::Run { scenario, options } => ((scenario.initialize)(&options)?, scenario.camera_distance),
+        Launch::Run { scenario, options, star_retention } => {
+            let mut scene = (scenario.initialize)(&options)?;
+            if let Some(star_retention) = star_retention {
+                scene.star_retention = star_retention;
+            }
+            (scene, scenario.camera_distance)
+        }
     };
     let event_loop = EventLoop::new()?;
     let mut app = App::new(&event_loop, scene, camera_distance)?;

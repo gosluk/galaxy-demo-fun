@@ -7,6 +7,7 @@ mod orbits;
 mod polar_encounter;
 mod ringmaker;
 mod sampling;
+mod triple_encounter;
 
 use crate::simulation::InitialScene;
 
@@ -26,6 +27,7 @@ pub const AVAILABLE: &[&Scenario] = &[
     &binaries::DOUBLE_HOLE,
     &active_galaxy::SCENARIO,
     &ringmaker::SCENARIO,
+    &triple_encounter::SCENARIO,
 ];
 
 fn require_no_options(id: &str, options: &[String]) -> Result<(), String> {
