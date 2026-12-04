@@ -35,7 +35,7 @@ struct App {
 }
 
 impl App {
-    fn new(event_loop: &EventLoop<()>, scene: InitialScene) -> Result<Self, Box<dyn Error>> {
+    fn new(event_loop: &EventLoop<()>, scene: InitialScene, camera_distance: f32) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(WindowBuilder::new()
             .with_title(WINDOW_TITLE)
             .with_inner_size(PhysicalSize::new(960, 640))
@@ -45,7 +45,7 @@ impl App {
             .filter(|&rate| rate > 0).map_or(60.0, |rate| f64::from(rate) / 1000.0);
         let now = Instant::now();
         Ok(Self {
-            window, renderer, camera: Camera::new(), started: now, last_frame: now, last_tick: now,
+            window, renderer, camera: Camera::new(camera_distance), started: now, last_frame: now, last_tick: now,
             time_multiplier: 1.0, paused: false, playback: Playback::default(),
             pacing: FramePacing::new(Duration::from_secs_f64(refresh_hz.recip())),
             redraw_requested: None, drawable: true, occluded: false,
@@ -209,7 +209,7 @@ impl App {
 }
 
 pub fn run() -> Result<(), Box<dyn Error>> {
-    let scene = match Launch::parse(std::env::args().skip(1))? {
+    let (scene, camera_distance) = match Launch::parse(std::env::args().skip(1))? {
         Launch::Help => {
             launch::print_help();
             return Ok(());
@@ -218,10 +218,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             launch::print_scenarios();
             return Ok(());
         }
-        Launch::Run { scenario, options } => (scenario.initialize)(&options)?,
+        Launch::Run { scenario, options } => ((scenario.initialize)(&options)?, scenario.camera_distance),
     };
     let event_loop = EventLoop::new()?;
-    let mut app = App::new(&event_loop, scene)?;
+    let mut app = App::new(&event_loop, scene, camera_distance)?;
     event_loop.run(move |event, target| match event {
         Event::WindowEvent { window_id, event } if window_id == app.window.id() => app.handle_window_event(event, target),
         Event::AboutToWait => app.tick(target),

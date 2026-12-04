@@ -8,6 +8,7 @@ pub(super) static SCENARIO: Scenario = Scenario {
     id: "base",
     description: "Two rotating galaxies on a bound encounter.",
     options: "[--impact 0..1] (default: 0.23)",
+    camera_distance: 3.65,
     initialize,
 };
 

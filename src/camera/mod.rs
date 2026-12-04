@@ -56,11 +56,11 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn new() -> Self {
+    pub fn new(distance: f32) -> Self {
         Self {
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             following: false,
-            position: [0.0, 0.0, -3.65],
+            position: [0.0, 0.0, -distance],
             keys: [false; 4],
             orbit_keys: [false; ORBIT_DIRECTIONS.len()],
             orbit_center: [0.0; 3],

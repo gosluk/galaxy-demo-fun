@@ -1,6 +1,8 @@
 const JET_BASE_RATE = 0.002;
 const JET_MAX_RATE = 18.0;
 const JET_CONE_COSINE = 0.93969262; // 20-degree half-angle.
+const JET_PROFILE_PROMINENT = 1u;
+const JET_PROMINENT_PACKETS = 5u;
 
 fn jet_chance(mass: f32) -> f32 {
     // Quadruple the rate per additional collapse mass. Cap it before exp2.
@@ -21,17 +23,29 @@ fn jet_direction(axis: vec3<f32>, seed: u32) -> vec3<f32> {
     return pole * cosine + (tangent * cos(azimuth) + bitangent * sin(azimuth)) * sine;
 }
 
-fn emit_jet(index: u32) {
+fn emit_jets(index: u32) {
+    let seed = (index * 0x9e3779b9u) ^ (counters.step_index * 0xd1b54a35u);
+    if p.jet_profile != JET_PROFILE_PROMINENT {
+        emit_jet(index, seed, false);
+        return;
+    }
+    // Use independent draws and update the same hole after each ejection.
+    for (var packet = 0u; packet < JET_PROMINENT_PACKETS; packet++) {
+        emit_jet(index, seed ^ (packet * 0x94d049bbu), true);
+    }
+}
+
+fn emit_jet(index: u32, seed: u32, prominent: bool) {
     let hole = bodies[index];
     let mass = hole.position_mass.w;
-    let seed = (index * 0x9e3779b9u) ^ (counters.step_index * 0xd1b54a35u);
     if random_unit(seed) >= jet_chance(mass) { return; }
 
     let spin = hole.spin.xyz;
     let spin_magnitude = length(spin);
     if spin_magnitude == 0.0 { return; }
     let requested = p.minimum_mass * mix(0.5, 1.0, random_unit(seed ^ 0xc2b2ae35u));
-    let remaining = mass - min(requested, 0.01 * mass);
+    let packet_mass = select(requested, 0.22 * requested, prominent);
+    let remaining = mass - min(packet_mass, 0.01 * mass);
     let ejected = mass - remaining;
     if ejected <= 0.0 { return; }
     // The same atomic allocator serves fast star splits. Only slots vacant
@@ -44,8 +58,14 @@ fn emit_jet(index: u32) {
     let star_radius = member_radius(ejected, false);
     let fraction = ejected / mass;
     let gap = direction * (1.10 * (hole_radius + star_radius));
-    let escape_speed = sqrt(2.0 * mass / hole_radius);
-    let launch = direction * escape_speed * mix(3.5, 7.5, random_unit(seed ^ 0x27d4eb2fu));
+    let speed_sample = random_unit(seed ^ 0x27d4eb2fu);
+    var launch = direction * sqrt(2.0 * mass / hole_radius) * mix(3.5, 7.5, speed_sample);
+    if prominent {
+        // A speed above the softened escape speed keeps the plume in view
+        // longer while giving the exhaust enough energy to leave the hole.
+        let softened_radius = length(vec2(hole_radius, p.gravity_softening));
+        launch = direction * sqrt(2.0 * mass / softened_radius) * mix(1.16, 1.62, speed_sample);
+    }
     let center = hole.position_mass.xyz;
     let velocity = hole.velocity_radius.xyz;
     // Recoil and offsets preserve the center of mass and linear momentum.
@@ -53,7 +73,7 @@ fn emit_jet(index: u32) {
     let hole_inertia = moment_of_inertia(mass, hole_radius);
     let star_inertia = moment_of_inertia(ejected, star_radius);
     let star_spin = spin * min(fraction, star_inertia / hole_inertia);
-    let style = vec4(1.0, 0.52, 0.33, 2.2);
+    let style = vec4(1.0, 0.52, 0.33, select(2.2, 10.0, prominent));
     bodies[index] = remnant(center - gap * fraction, velocity - launch * fraction,
         remaining, vec4(0.0), spin - star_spin, true);
     bodies[slot] = remnant(center + gap * (1.0 - fraction), velocity + launch * (1.0 - fraction),

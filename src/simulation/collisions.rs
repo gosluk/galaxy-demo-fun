@@ -1,6 +1,6 @@
 use wgpu::util::DeviceExt;
 
-use super::{body_shader, Body, WORKGROUP};
+use super::{body_shader, Body, SOFTENING, WORKGROUP};
 
 const SPARK_STRIDE: u32 = 1024;
 const FLASHES_PER_STEP: u32 = 512;
@@ -29,12 +29,20 @@ impl CollisionStats {
 }
 
 #[derive(Clone, Copy)]
+#[repr(u32)]
+pub(super) enum JetProfile {
+    Standard = 0,
+    Prominent = 1,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct StellarRules {
     pub reference_mass: f32,
     pub reference_radius: f32,
     pub collapse_mass: f32,
     pub capture_radius_at_collapse: f32,
     pub minimum_mass: f32,
+    pub jet_profile: JetProfile,
 }
 
 impl StellarRules {
@@ -46,11 +54,16 @@ impl StellarRules {
             collapse_mass: 20.0 * reference_mass,
             capture_radius_at_collapse: 1.35 * reference_radius,
             minimum_mass: 0.13 * reference_mass,
+            jet_profile: JetProfile::Standard,
         }
     }
 
     pub(super) fn star_radius(self, mass: f32) -> f32 {
         self.reference_radius * (mass / self.reference_mass).cbrt()
+    }
+
+    pub(super) fn capture_radius(self, mass: f32) -> f32 {
+        self.capture_radius_at_collapse * (mass / self.collapse_mass)
     }
 }
 
@@ -69,6 +82,8 @@ struct Params {
     reference_radius: f32,
     collapse_mass: f32,
     minimum_mass: f32,
+    jet_profile: u32,
+    gravity_softening: f32,
 }
 
 pub(super) struct Collisions {
@@ -108,6 +123,7 @@ impl Collisions {
                 capture_radius_at_collapse: rules.capture_radius_at_collapse,
                 reference_mass: rules.reference_mass, reference_radius: rules.reference_radius,
                 collapse_mass: rules.collapse_mass, minimum_mass: rules.minimum_mass,
+                jet_profile: rules.jet_profile as u32, gravity_softening: SOFTENING,
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });

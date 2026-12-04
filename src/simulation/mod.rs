@@ -2,7 +2,7 @@ mod collisions;
 mod gravity;
 mod playback;
 
-use collisions::{Collisions, StellarRules};
+use collisions::{Collisions, JetProfile, StellarRules};
 use gravity::Gravity;
 use wgpu::util::DeviceExt;
 
@@ -54,6 +54,14 @@ impl InitialScene {
 
     pub fn star_radius(&self, mass: f32) -> f32 {
         self.stellar_rules.star_radius(mass)
+    }
+
+    pub fn capture_radius(&self, mass: f32) -> f32 {
+        self.stellar_rules.capture_radius(mass)
+    }
+
+    pub fn use_prominent_jets(&mut self) {
+        self.stellar_rules.jet_profile = JetProfile::Prominent;
     }
 
     pub fn reference_radius(&self) -> f32 {

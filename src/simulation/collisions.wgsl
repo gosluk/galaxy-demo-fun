@@ -11,6 +11,8 @@ struct Params {
     reference_radius: f32,
     collapse_mass: f32,
     minimum_mass: f32,
+    jet_profile: u32,
+    gravity_softening: f32,
 }
 
 struct Link {
@@ -504,7 +506,7 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     drift_body(index, path, path.velocity_radius.xyz, 0.0);
     if path.velocity_radius.w < 0.0 {
-        emit_jet(index);
+        emit_jets(index);
     }
 }
 

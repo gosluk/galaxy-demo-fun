@@ -349,6 +349,58 @@ fn gpu_jets_grow_with_mass_and_eject_tiny_stars_along_both_poles() {
 }
 
 #[test]
+fn gpu_binary_scenarios_keep_their_companions_and_feed_the_jets() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping binary scenario GPU test without a graphics adapter");
+        return;
+    };
+    use crate::{scenario::AVAILABLE, simulation::Simulation};
+
+    for (id, expected_holes) in [("star-hole-binary", 1), ("double-hole-binary", 2)] {
+        let scenario = AVAILABLE.iter().find(|scenario| scenario.id == id).unwrap();
+        let scene = (scenario.initialize)(&[]).unwrap();
+        let initial = CollisionStats::initial(&scene.bodies);
+        assert_eq!(initial.black_holes, expected_holes);
+        assert_eq!(initial.stars + initial.black_holes, 2);
+
+        let sim = Simulation::new(&device, &queue, &scene, initial);
+        let body_out = readback_buffer(&device, 2 * std::mem::size_of::<Body>() as u64);
+        let stats_out = readback_buffer(&device, std::mem::size_of::<CollisionStats>() as u64);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for _ in 0..24 {
+            sim.step(&mut encoder);
+        }
+        encoder.copy_buffer_to_buffer(&sim.bodies, 0, &body_out, 0, body_out.size());
+        sim.copy_collision_stats(&mut encoder, &stats_out);
+        queue.submit([encoder.finish()]);
+
+        let stats = readback::<CollisionStats>(&device, &stats_out)[0];
+        assert_eq!(stats.black_holes, expected_holes, "{id}");
+        assert!(stats.stars >= initial.stars + 24 * expected_holes, "{id}: {stats:?}");
+        let bodies = readback::<Body>(&device, &body_out);
+        for (before, after) in scene.bodies.iter().zip(&bodies) {
+            assert_eq!(
+                after.velocity_radius[3].is_sign_negative(),
+                before.velocity_radius[3].is_sign_negative(),
+            );
+            assert!(after.position_mass[3] > 0.99 * before.position_mass[3], "{id}");
+            if before.velocity_radius[3] < 0.0 {
+                assert!(after.position_mass[3] < before.position_mass[3], "{id}");
+            }
+        }
+        let separation = |pair: &[Body]| {
+            let [dx, dy, dz] = std::array::from_fn(|axis| {
+                pair[1].position_mass[axis] - pair[0].position_mass[axis]
+            });
+            dx.hypot(dy).hypot(dz)
+        };
+        let initial_distance = separation(&scene.bodies);
+        assert!((0.85..1.15).contains(&(separation(&bodies) / initial_distance)), "{id}");
+        assert!((bodies[1].position_mass[1] - bodies[0].position_mass[1]).abs() > 0.25, "{id}");
+    }
+}
+
+#[test]
 fn gravity_and_camera_include_halo_black_holes_and_distant_stars() {
     let Some((device, queue)) = gpu() else {
         eprintln!("Skipping gravity GPU test without a graphics adapter");

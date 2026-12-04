@@ -2,6 +2,7 @@
 // one shared space, and the simulation has no galaxy membership.
 use std::f32::consts::TAU;
 
+use super::sampling::Random;
 use crate::simulation::{Body, InitialScene, SOFTENING};
 
 pub(super) struct Progenitor {
@@ -29,15 +30,12 @@ pub(super) fn seed_discs(
     let halo_count: usize = groups.iter().map(|group| group.halo_count).sum();
     let reference_mass = 0.2 * total_mass / star_count as f32;
     let mut scene = InitialScene::new(reference_mass, star_count + halo_count);
-    let mut random = Random(seed);
-    let mut spin_random = Random(spin_seed);
+    let mut random = Random::new(seed);
+    let mut spin_random = Random::new(spin_seed);
     for group in groups {
         group.seed(&mut scene, &mut random, &mut spin_random);
     }
-    scene.sky.extend((0..sky_count).map(|_| {
-        let [x, y, z] = random.direction();
-        [x, y, z, 0.08 + random.unit() * 0.32]
-    }));
+    scene.sky = random.sky(sky_count);
     scene
 }
 
@@ -135,12 +133,16 @@ impl Progenitor {
         star
     }
 
-    fn orient(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let (sin, cos) = self.tilt.sin_cos();
-        let (sin_roll, cos_roll) = self.roll.sin_cos();
-        let vertical = y * cos - z * sin;
-        [x * cos_roll - vertical * sin_roll, x * sin_roll + vertical * cos_roll, y * sin + z * cos]
+    fn orient(&self, vector: [f32; 3]) -> [f32; 3] {
+        orient(vector, self.tilt, self.roll)
     }
+}
+
+pub(super) fn orient([x, y, z]: [f32; 3], tilt: f32, roll: f32) -> [f32; 3] {
+    let (sin, cos) = tilt.sin_cos();
+    let (sin_roll, cos_roll) = roll.sin_cos();
+    let vertical = y * cos - z * sin;
+    [x * cos_roll - vertical * sin_roll, x * sin_roll + vertical * cos_roll, y * sin + z * cos]
 }
 
 fn scaled(vector: [f32; 3], factor: f32) -> [f32; 3] {
@@ -149,24 +151,4 @@ fn scaled(vector: [f32; 3], factor: f32) -> [f32; 3] {
 
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-struct Random(u64);
-
-impl Random {
-    fn unit(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
-        (self.0 >> 40) as f32 / 16_777_216.0
-    }
-
-    fn centered(&mut self) -> f32 {
-        self.unit() + self.unit() + self.unit() - 1.5
-    }
-
-    fn direction(&mut self) -> [f32; 3] {
-        let z = 2.0 * self.unit() - 1.0;
-        let (sin, cos) = (TAU * self.unit()).sin_cos();
-        let planar = (1.0 - z * z).sqrt();
-        [planar * cos, planar * sin, z]
-    }
 }
