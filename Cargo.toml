@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+ab_glyph = "0.2"
 wgpu = "0.19"
 winit = "0.29"
 pollster = "0.3"

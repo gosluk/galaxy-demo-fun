@@ -1,11 +1,13 @@
 mod hud;
+mod telemetry;
 
 use crate::{
     camera::{Framing, MassReadback, Projection, View},
-    simulation::{body_shader, InitialScene, Simulation},
+    simulation::{body_shader, CollisionStats, InitialScene, Simulation},
 };
 use hud::{Hud, LimitCaption};
 use std::{error::Error, sync::Arc};
+use telemetry::Telemetry;
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
 
@@ -42,7 +44,8 @@ pub struct Renderer {
     tone_group: wgpu::BindGroup,
     light: wgpu::TextureView,
     params: wgpu::Buffer,
-    hud: wgpu::Buffer,
+    hud: Hud,
+    telemetry: Telemetry,
     limit_caption: LimitCaption,
     count: u32,
 }
@@ -71,7 +74,9 @@ impl Renderer {
             view_formats: vec![], desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
-        let simulation = Simulation::new(&device, scene);
+        let initial_stats = CollisionStats::initial(&scene.bodies);
+        let simulation = Simulation::new(&device, scene, initial_stats);
+        let telemetry = Telemetry::new(&device, initial_stats);
         let follow = MassReadback::new(&device, simulation.camera_mass_size());
         let sky_count = scene.sky.len() as u32;
         let inverse_reference_radius = scene.reference_radius().recip();
@@ -101,25 +106,20 @@ impl Renderer {
             wgpu::BindGroupEntry { binding: 2, resource: simulation.bodies.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: spark_lights.as_entire_binding() },
         ] });
-        let hud = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Time multiplier overlay"),
-            size: std::mem::size_of::<Hud>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let hud = Hud::new(&device);
         let tone_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Tone mapping input"), entries: &[
             wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
-            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
         ] });
         let shader = body_shader(&device, "Stars", include_str!("stars.wgsl"));
         let tone_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Tone mapping"), source: wgpu::ShaderSource::Wgsl(include_str!("tonemap.wgsl").into()) });
         let star_pipeline = Self::pipeline(&device, &shader, &stars_layout, wgpu::TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE }));
         let tone_pipeline = Self::pipeline(&device, &tone_shader, &tone_layout, format, None);
-        let (light, tone_group) = Self::light_target(&device, &config, &tone_layout, &hud);
+        let (light, tone_group) = Self::light_target(&device, &config, &tone_layout, &hud.view);
         let count = simulation.capacity + sky_count + spark_count;
         Ok(Self {
             surface, device, queue, config, star_pipeline, simulation, follow, sky_count, inverse_reference_radius,
-            tone_pipeline, stars_group, tone_layout, tone_group, light, params, hud,
+            tone_pipeline, stars_group, tone_layout, tone_group, light, params, hud, telemetry,
             count, limit_caption: LimitCaption::default(),
         })
     }
@@ -132,7 +132,7 @@ impl Renderer {
             primitive: wgpu::PrimitiveState::default(), depth_stencil: None, multisample: wgpu::MultisampleState::default(), multiview: None,
         })
     }
-    fn light_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, layout: &wgpu::BindGroupLayout, hud: &wgpu::Buffer) -> (wgpu::TextureView, wgpu::BindGroup) {
+    fn light_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, layout: &wgpu::BindGroupLayout, hud: &wgpu::TextureView) -> (wgpu::TextureView, wgpu::BindGroup) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("HDR starlight"), size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
             dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float,
@@ -142,7 +142,7 @@ impl Renderer {
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout, entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: hud.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(hud) },
             ],
         });
         (view, group)
@@ -151,7 +151,7 @@ impl Renderer {
         if size.width == 0 || size.height == 0 { return; }
         self.config.width = size.width; self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
-        (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout, &self.hud);
+        (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout, &self.hud.view);
     }
 
     pub fn projection(&self) -> Projection {
@@ -175,6 +175,13 @@ impl Renderer {
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let (prediction, limited) = self.simulation.advance(&mut encoder, time, multiplier);
+        let (stats, recent_collisions) = self.telemetry.latest(&self.device);
+        let stats_requested = if let Some(target) = self.telemetry.target_if_due(time) {
+            self.simulation.copy_collision_stats(&mut encoder, target);
+            true
+        } else {
+            false
+        };
         let sample_requested = tracking_mass && self.follow.copy_if_due(time, |target| {
             self.simulation.copy_camera_mass(&mut encoder, target);
         });
@@ -194,8 +201,10 @@ impl Renderer {
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let show_limit = self.limit_caption.update(time, limited);
-        let hud = Hud::new([self.config.width, self.config.height], multiplier, show_limit, following);
-        self.queue.write_buffer(&self.hud, 0, bytemuck::bytes_of(&hud));
+        self.hud.update(
+            &self.queue, [self.config.width, self.config.height], multiplier, show_limit, following,
+            stats, recent_collisions,
+        );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.light, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
             pass.set_pipeline(&self.star_pipeline); pass.set_bind_group(0, &self.stars_group, &[]); pass.draw(0..6, 0..self.count);
@@ -207,6 +216,9 @@ impl Renderer {
         self.queue.submit(Some(encoder.finish()));
         if sample_requested {
             self.follow.map(time);
+        }
+        if stats_requested {
+            self.telemetry.map(time);
         }
         output.present();
         Ok(())

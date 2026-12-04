@@ -15,6 +15,8 @@ Hold `A` or `D` to orbit the center of mass left or right, and `W` or `S` to orb
 
 Press `+` to double simulation speed and `-` to halve it. The multiplier in the top right ranges from 1× to 2¹⁶× (65,536×) and starts at 1×. `LIMIT` appears when the graphics adapter falls behind the requested speed.
 
+Below the multiplier, the display shows the live star and black-hole counts and the approximate number of resolved collisions over the past wall-clock second.
+
 Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
 
 The GPU advances 636,000 stars and both diffuse haloes. Each star has a mass and a collision radius. Slow hits merge, fast grazing hits exchange mass, and fast direct hits can make three stars from two. The products retain the incoming mass and momentum. The collision radii and collapse threshold are scaled for the demo.

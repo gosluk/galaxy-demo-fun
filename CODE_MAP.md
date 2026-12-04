@@ -14,7 +14,7 @@ Start here to find where a change belongs. [README.md](README.md) describes how 
 | Stellar radii, collapse, mass transfer, and collision outcomes | [collisions.rs](src/simulation/collisions.rs), `StellarRules`, and [collisions.wgsl](src/simulation/collisions.wgsl), `resolve_pair` | The collision shader handles time of contact, mass and momentum, and slot reuse. [collisions/tests.rs](src/simulation/collisions/tests.rs) runs headless GPU regression checks. |
 | Spark density, trigger distance, lifetime, or brightness | [collisions.rs](src/simulation/collisions.rs) sets the sample rate. [collisions.wgsl](src/simulation/collisions.wgsl) detects near passes and emits and ages impact flashes. | [stars.wgsl](src/render/stars.wgsl) draws lights and skips black holes. |
 | GPU initialization, window surface, or render pass order | [render module](src/render/mod.rs), `Renderer::new`, `resize`, and `render` | Modifying a shader binding also requires checking the host layout and bind group. |
-| Tone mapping or status overlay | [tonemap.wgsl](src/render/tonemap.wgsl); [hud.rs](src/render/hud.rs), `Hud::new`, `LimitCaption`, and the glyph table | The render module holds `LIMIT` across intermittent slow frames. `FOLLOW` reflects the automatic camera mode, independently of manual orbit tracking. |
+| Tone mapping or status overlay | [tonemap.wgsl](src/render/tonemap.wgsl); [hud.rs](src/render/hud.rs), `Hud::rasterize` and `LimitCaption` | The render module holds `LIMIT` across intermittent slow frames. `FOLLOW` reflects automatic camera mode. [telemetry.rs](src/render/telemetry.rs) reads population counters and derives the recent collision count. |
 
 ## Startup and frame flow
 
@@ -25,16 +25,16 @@ flowchart TD
     A["App::draw<br/>Time and input state"] --> B["Camera::update<br/>Uses latest completed mass sample when tracking"]
     B --> C["Renderer::render<br/>Acquire surface frame"]
     C --> D["Simulation::advance<br/>Zero or more fixed physics steps"]
-    D --> E["Copy aggregated mass if tracking and sample is due"]
+    D --> E["Copy HUD counters and follow mass when their samples are due"]
     E --> F["Draw stars, sky and sparks into HDR texture"]
     F --> G["Tone map, draw HUD and submit"]
-    G --> H["Start asynchronous mass mapping if requested<br/>Present surface frame"]
+    G --> H["Start asynchronous mapping for requested copies<br/>Present surface frame"]
     H -. "Later frames consume completed samples" .-> B
 ```
 
 Physics runs at a fixed timestep. `Gravity` bins all live mass into leaves of a space-partitioning tree. The leaves store mass and world-space position moments, then reduce into parent nodes. Tree queries build an acceleration grid around the encounter. Stars interpolate inside the grid and use the tree directly outside it, with a blend near the edge. Black holes and halo particles query the tree directly and exclude their own mass.
 
-Each step kicks velocities from that field, snapshots the swept paths, and bins them in successively wider grids by swept size. The collision pass checks sphere contacts along each path and records the earliest contact per body. A pair resolves once when both participants selected it. Resolution writes survivors and third bodies into the live buffer, then gravity rebuilds from that state for the next step. Reserve slots and slots emptied in earlier steps can hold third bodies. Full capacity uses a mass-conserving two-body outcome. Distant bodies remain in the tree and in collision detection.
+Each step kicks velocities from that field, snapshots the swept paths, and bins them in successively wider grids by swept size. The collision pass checks sphere contacts along each path and records the earliest contact per body. A pair resolves once when both participants selected it. Resolution writes survivors and third bodies into the live buffer and applies their population changes to the HUD counters, then gravity rebuilds from that state for the next step. Reserve slots and slots emptied in earlier steps can hold third bodies. Full capacity uses a mass-conserving two-body outcome. Distant bodies remain in the tree and in collision detection.
 
 `Simulation::advance` scales elapsed wall time by the base playback rate and the requested multiplier. It discards catch-up time beyond its adaptive step budget and returns the leftover time for visual position prediction.
 
@@ -44,8 +44,9 @@ Each step kicks velocities from that field, snapshots the swept paths, and bins 
 - **Mass tree.** WGSL `Node` and Rust `MassSample` are 32-byte records. A node stores its center and total mass plus its bounding radius. The tree is stored in breadth-first order with eight children per internal node. Camera readback uses one level of the tree and includes black-hole mass.
 - **Instance order.** The renderer draws body slots, then the independent sky sphere, then the transient lights. Each body stores its own color and brightness. Light entries store world position and remaining lifetime. The light buffer has a sparse range for close passes and rotating pages for star–star impacts.
 - **Camera coordinates.** `Camera::view` supplies world-space right, down, and forward vectors. `Projection::new` supplies the viewport and perspective factors used by follow framing and rendering. The shader subtracts camera position from stars and sparks. Sky directions respond only to camera orientation. Follow fitting trims far-out mass from the camera calculation.
-- **Uniforms and dispatch.** `render::Params` pairs with `stars.wgsl::Params`, `simulation::gravity::Params` with `gravity.wgsl::Params`, `simulation::collisions::Params` with `collisions.wgsl::Params`, and `render::hud::Hud` with `tonemap.wgsl::Hud`. Keep field order, padding, and binding indices compatible. The compute dispatch divisors in Rust must match the shader workgroup sizes.
-- **GPU readback.** `Renderer` copies a tree level after physics steps, then starts mapping only after submission. `App` uses the framing from a completed, recent sample on later frames. Keep rendering independent of readback completion.
+- **Uniforms and dispatch.** `render::Params` pairs with `stars.wgsl::Params`, `simulation::gravity::Params` with `gravity.wgsl::Params`, and `simulation::collisions::Params` with `collisions.wgsl::Params`. Keep field order, padding, and binding indices compatible. The compute dispatch divisors in Rust must match the shader workgroup sizes.
+- **HUD texture.** `Hud` rasterizes the bundled Open Sans Semibold with `ab_glyph` when the text or viewport changes. The right-aligned `Rg8Unorm` texture stores glyph coverage in red and panel coverage in green. `tonemap.wgsl::overlay` composites both on the scene.
+- **GPU readback.** `Renderer` copies a tree level for camera framing and a separate 12-byte `CollisionStats` sample for the HUD after physics steps, then starts mapping only after submission. The collision sample holds live star and black-hole counts and a wrapping cumulative resolved-pair count. `Telemetry` samples at most ten times per wall-clock second and uses the difference from the sample at or before one second earlier. Keep rendering independent of readback completion.
 
 ## Verification
 

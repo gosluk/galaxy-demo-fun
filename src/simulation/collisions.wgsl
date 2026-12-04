@@ -24,6 +24,9 @@ struct Counters {
     allocated: atomic<u32>,
     flash_count: atomic<u32>,
     flash_page: u32,
+    stars: atomic<u32>,
+    black_holes: atomic<u32>,
+    resolved: atomic<u32>,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -267,7 +270,7 @@ fn exchange(
     bodies[second] = remnant(center + gap * fraction + vb * remainder, vb, second_mass, bodies[second].appearance, false);
 }
 
-fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) {
+fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     let time = candidate_time(a, b) * p.dt;
     let remainder = max(0.0, p.dt - time);
     let a_pos = a.start_mass.xyz + a.velocity_radius.xyz * time;
@@ -287,7 +290,7 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) {
         let style = mix(bodies[first].appearance, bodies[second].appearance, fraction_b);
         bodies[first] = remnant(center + velocity * remainder, velocity, total, style, has_hole);
         bodies[second] = Body(vec4(0.0), vec4(0.0), vec4(0.0));
-        return;
+        return NO_CONTACT;
     }
     let normal = contact_normal(b_pos - a_pos, relative);
     let directness = clamp(-dot(relative, normal) * inverseSqrt(speed_squared), 0.0, 1.0);
@@ -298,13 +301,31 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) {
             if slot < atomicLoad(&counters.free_count) {
                 let first_mass = masses.x - 0.5 * third_mass;
                 let products = vec3(first_mass, total - first_mass - third_mass, third_mass);
-                split_three(first, second, vacant[slot], products, center, velocity, normal, relative,
+                let third = vacant[slot];
+                split_three(first, second, third, products, center, velocity, normal, relative,
                     masses.x * fraction_b * speed_squared, remainder);
-                return;
+                return third;
             }
         }
     }
     exchange(first, second, masses, center, velocity, normal, relative, sqrt(escape_squared), directness, remainder);
+    return NO_CONTACT;
+}
+
+fn population(radius: f32) -> vec2<u32> {
+    return vec2(u32(radius > 0.0), u32(radius < 0.0));
+}
+
+fn resolve_and_count(first: u32, second: u32, a: Motion, b: Motion) {
+    let before = population(a.velocity_radius.w) + population(b.velocity_radius.w);
+    let third = resolve_pair(first, second, a, b);
+    var after = population(bodies[first].velocity_radius.w) + population(bodies[second].velocity_radius.w);
+    if third != NO_CONTACT { after += population(bodies[third].velocity_radius.w); }
+    // Unsigned subtraction and atomic addition wrap, so this also applies losses.
+    let change = after - before;
+    if change.x != 0u { atomicAdd(&counters.stars, change.x); }
+    if change.y != 0u { atomicAdd(&counters.black_holes, change.y); }
+    atomicAdd(&counters.resolved, 1u);
 }
 
 @compute @workgroup_size(128)
@@ -321,7 +342,7 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
         // The pair can be changed only by its lower-index member, and only
         // when both participants chose this same contact from the snapshot.
         if other_choice != NO_CONTACT && (other_choice & INDEX_MASK) == index {
-            if index < other { resolve_pair(index, other, path, paths[other]); }
+            if index < other { resolve_and_count(index, other, path, paths[other]); }
             return;
         }
     }

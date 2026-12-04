@@ -1,11 +1,31 @@
 use wgpu::util::DeviceExt;
 
-use super::{body_shader, WORKGROUP};
+use super::{body_shader, Body, WORKGROUP};
 
 const SPARK_STRIDE: u32 = 1024;
 const FLASHES_PER_STEP: u32 = 512;
 const FLASH_PAGES: u32 = 4;
 const INDEX_LIMIT: u32 = 1 << 20;
+const STATS_OFFSET: u64 = 20;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CollisionStats {
+    pub stars: u32,
+    pub black_holes: u32,
+    pub resolved: u32,
+}
+
+impl CollisionStats {
+    pub fn initial(bodies: &[Body]) -> Self {
+        let mut stats = Self::default();
+        for body in bodies.iter().filter(|body| body.position_mass[3] > 0.0) {
+            stats.stars += u32::from(body.velocity_radius[3] > 0.0);
+            stats.black_holes += u32::from(body.velocity_radius[3] < 0.0);
+        }
+        stats
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct StellarRules {
@@ -50,6 +70,7 @@ struct Params {
 pub(super) struct Collisions {
     pub lights: wgpu::Buffer,
     pub light_count: u32,
+    counters: wgpu::Buffer,
     buckets: wgpu::Buffer,
     group: wgpu::BindGroup,
     begin: wgpu::ComputePipeline,
@@ -66,6 +87,7 @@ impl Collisions {
         bodies: &wgpu::Buffer,
         motion: &wgpu::Buffer,
         capacity: u32,
+        initial_stats: CollisionStats,
         rules: StellarRules,
         dt: f32,
     ) -> Self {
@@ -86,7 +108,13 @@ impl Collisions {
         let storage = |label, size, extra| device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | extra, mapped_at_creation: false,
         });
-        let counters = storage("Collision grid and allocation counters", 20, wgpu::BufferUsages::empty());
+        let counters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Collision counters and live populations"),
+            contents: bytemuck::cast_slice(&[
+                0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved,
+            ]),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
         let buckets = storage("Swept collision grid buckets", u64::from(bucket_count) * 4, wgpu::BufferUsages::COPY_DST);
         let links = storage("Collision grid links", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
         let choices = storage("First contact chosen by each body", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
@@ -118,10 +146,16 @@ impl Collisions {
             label: Some(entry_point), layout: Some(&pipeline_layout), module: &module, entry_point,
         });
         Self {
-            lights, light_count, buckets, group, body_groups: capacity.div_ceil(WORKGROUP),
+            lights, light_count, counters, buckets, group, body_groups: capacity.div_ceil(WORKGROUP),
             begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
             resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
         }
+    }
+
+    pub(super) fn copy_stats(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Buffer) {
+        encoder.copy_buffer_to_buffer(
+            &self.counters, STATS_OFFSET, target, 0, std::mem::size_of::<CollisionStats>() as u64,
+        );
     }
 
     pub(super) fn step(&self, encoder: &mut wgpu::CommandEncoder) {

@@ -7,6 +7,7 @@ use gravity::Gravity;
 use wgpu::util::DeviceExt;
 
 pub use galaxy::InitialScene;
+pub use collisions::CollisionStats;
 
 const DT: f64 = 1.0 / 30.0;
 const PLAYBACK_RATE: f64 = 0.48;
@@ -54,7 +55,7 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    pub fn new(device: &wgpu::Device, scene: &InitialScene) -> Self {
+    pub fn new(device: &wgpu::Device, scene: &InitialScene, initial_stats: CollisionStats) -> Self {
         let mut initial = scene.bodies.clone();
         initial.resize(initial.len() + SPARE_BODIES, bytemuck::Zeroable::zeroed());
         let capacity = initial.len() as u32;
@@ -68,7 +69,9 @@ impl Simulation {
             usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
         });
         let gravity = Gravity::new(device, &bodies, &motion, capacity, DT as f32);
-        let collisions = Collisions::new(device, &bodies, &motion, capacity, scene.stellar_rules, DT as f32);
+        let collisions = Collisions::new(
+            device, &bodies, &motion, capacity, initial_stats, scene.stellar_rules, DT as f32,
+        );
         Self { bodies, capacity, gravity, collisions, last_time: None, remainder: 0.0, step_budget: 2 }
     }
 
@@ -82,6 +85,10 @@ impl Simulation {
 
     pub fn copy_camera_mass(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Buffer) {
         self.gravity.copy_camera_mass(encoder, target);
+    }
+
+    pub fn copy_collision_stats(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Buffer) {
+        self.collisions.copy_stats(encoder, target);
     }
 
     pub fn advance(&mut self, encoder: &mut wgpu::CommandEncoder, time: f32, multiplier: f32) -> (f32, bool) {

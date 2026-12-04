@@ -10,7 +10,7 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 }
 
 fn step(
-    device: &wgpu::Device, queue: &wgpu::Queue, input: &[Body], rules: StellarRules,
+    device: &wgpu::Device, queue: &wgpu::Queue, input: &[Body], rules: StellarRules, resolved: u32,
 ) -> (Vec<Body>, Vec<[f32; 4]>) {
     let paths: Vec<_> = input.iter().map(|body| [body.position_mass, body.velocity_radius]).collect();
     let upload = |label, contents, extra| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -18,15 +18,23 @@ fn step(
     });
     let motion = upload("Test paths", bytemuck::cast_slice(&paths), wgpu::BufferUsages::empty());
     let bodies = upload("Test bodies", bytemuck::cast_slice(input), wgpu::BufferUsages::COPY_SRC);
-    let collisions = Collisions::new(device, &bodies, &motion, input.len() as u32, rules, 1.0 / 30.0);
+    let collisions = Collisions::new(
+        device, &bodies, &motion, input.len() as u32, CollisionStats::initial(input), rules, 1.0 / 30.0,
+    );
     let body_out = readback_buffer(device, bodies.size());
     let light_out = readback_buffer(device, collisions.lights.size());
+    let stats_out = readback_buffer(device, std::mem::size_of::<CollisionStats>() as u64);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     collisions.step(&mut encoder);
     encoder.copy_buffer_to_buffer(&bodies, 0, &body_out, 0, bodies.size());
     encoder.copy_buffer_to_buffer(&collisions.lights, 0, &light_out, 0, light_out.size());
+    collisions.copy_stats(&mut encoder, &stats_out);
     queue.submit([encoder.finish()]);
-    (readback(device, &body_out), readback(device, &light_out))
+    let results = readback::<Body>(device, &body_out);
+    let mut expected = CollisionStats::initial(&results);
+    expected.resolved = resolved;
+    assert_eq!(readback::<CollisionStats>(device, &stats_out), [expected]);
+    (results, readback(device, &light_out))
 }
 
 fn readback_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
@@ -82,13 +90,13 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
     let new_star = |x, y, vx, ratio| star(rules, x, y, vx, ratio);
 
     let slow = [new_star(-0.0003, 0.0, 0.008, 1.0), new_star(0.0003, 0.0, -0.004, 1.0)];
-    let (merged, light) = step(&device, &queue, &slow, rules);
+    let (merged, light) = step(&device, &queue, &slow, rules, 1);
     assert_conserved(&slow, &merged, 1, rules.reference_mass);
     assert!(merged[0].velocity_radius[3] > slow[0].velocity_radius[3]);
     assert_eq!(light.iter().filter(|l| l[3] > 0.0).count(), 1);
 
     let fast = [new_star(0.0, 0.0, 0.0, 1.0), new_star(0.01, 0.0, -0.6, 1.0), Body::zeroed()];
-    let (split, _) = step(&device, &queue, &fast, rules);
+    let (split, _) = step(&device, &queue, &fast, rules, 1);
     assert_conserved(&fast, &split, 3, rules.reference_mass);
     for a in 0..3 {
         assert!(split[a].velocity_radius[3] > 0.0);
@@ -98,18 +106,18 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
             assert!(d2 > r * r, "spawned overlapping stars");
         }
     }
-    let (full, _) = step(&device, &queue, &fast[..2], rules);
+    let (full, _) = step(&device, &queue, &fast[..2], rules, 1);
     assert_conserved(&fast, &full, 2, rules.reference_mass);
     assert!(full[0].position_mass[3] < fast[0].position_mass[3]);
 
     let grazing = [new_star(-0.003, 0.00030, 0.24, 1.0), new_star(0.0, 0.0, 0.0, 1.25), Body::zeroed()];
-    let (exchange, _) = step(&device, &queue, &grazing, rules);
+    let (exchange, _) = step(&device, &queue, &grazing, rules, 1);
     assert_conserved(&grazing, &exchange, 2, rules.reference_mass);
     assert!(exchange[0].position_mass[3] < grazing[0].position_mass[3]);
     assert!(exchange[1].position_mass[3] > grazing[1].position_mass[3]);
 
     let heavy = [new_star(0.0, 0.0, 0.0, 7.5), new_star(0.0004, 0.0, 0.0, 7.5)];
-    let (collapsed, _) = step(&device, &queue, &heavy, rules);
+    let (collapsed, _) = step(&device, &queue, &heavy, rules, 1);
     assert_conserved(&heavy, &collapsed, 1, rules.reference_mass);
     let hole = collapsed[0];
     assert!(hole.velocity_radius[3] < 0.0);
@@ -118,7 +126,7 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
         intruder.position_mass[0] = 0.01;
         intruder.velocity_radius[0] = -0.60;
         let capture = [hole, intruder, Body::zeroed()];
-        let (captured, light) = step(&device, &queue, &capture, rules);
+        let (captured, light) = step(&device, &queue, &capture, rules, 1);
         assert_conserved(&capture, &captured, 1, rules.reference_mass);
         assert!(captured[0].velocity_radius[3] < hole.velocity_radius[3]);
         assert!(light.iter().all(|l| l[3] == 0.0));
@@ -128,13 +136,13 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
         new_star(0.0, 0.0, 0.0, 1.0), new_star(-0.00028, 0.0, 0.0, 1.0),
         new_star(0.00028, 0.0, 0.0, 1.0),
     ];
-    let (single_claim, _) = step(&device, &queue, &contested, rules);
+    let (single_claim, _) = step(&device, &queue, &contested, rules, 1);
     assert_conserved(&contested, &single_claim, 2, rules.reference_mass);
     assert_eq!(single_claim[1].position_mass[3], 0.0);
     assert_eq!(single_claim[2].position_mass[3], contested[2].position_mass[3]);
 
     let near = [new_star(0.0, 0.0, 0.0, 1.0), new_star(0.007, 0.0, -0.1, 1.0)];
-    let (passed, light) = step(&device, &queue, &near, rules);
+    let (passed, light) = step(&device, &queue, &near, rules, 0);
     assert_conserved(&near, &passed, 2, rules.reference_mass);
     assert!(light[0][3] > 0.0);
 }
