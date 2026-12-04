@@ -142,7 +142,9 @@ impl Collisions {
                 binding: index as u32, resource: buffers[index].as_entire_binding(),
             }),
         });
-        let module = body_shader(device, "Stellar collisions", include_str!("collisions.wgsl"));
+        let module = body_shader(
+            device, "Stellar collisions", concat!(include_str!("spin.wgsl"), "\n", include_str!("collisions.wgsl")),
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Collision pipeline layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[],
         });

@@ -25,6 +25,7 @@ pub struct Body {
     pub position_mass: [f32; 4],
     pub velocity_radius: [f32; 4],
     pub appearance: [f32; 4],
+    pub spin: [f32; 4], // Intrinsic angular momentum in world coordinates; w is padding.
 }
 
 impl Body {
@@ -33,6 +34,7 @@ impl Body {
             position_mass: [x, y, z, mass],
             velocity_radius: [vx, vy, vz, 0.0],
             appearance: [0.0; 4],
+            spin: [0.0; 4],
         }
     }
 }

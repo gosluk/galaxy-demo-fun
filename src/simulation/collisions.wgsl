@@ -29,6 +29,19 @@ struct Counters {
     resolved: atomic<u32>,
 }
 
+struct Impact {
+    center: vec3<f32>,
+    velocity: vec3<f32>,
+    normal: vec3<f32>,
+    relative: vec3<f32>,
+    angular: vec3<f32>,
+    spins: PairSpin,
+    masses: vec2<f32>,
+    radii: vec2<f32>,
+    orbital_energy_twice: f32,
+    remainder: f32,
+}
+
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read> paths: array<Motion>;
@@ -42,7 +55,11 @@ struct Counters {
 const INDEX_BITS = 20u;
 const INDEX_MASK = (1u << INDEX_BITS) - 1u;
 const NO_CONTACT = 0xffffffffu;
+const FLYBY_BIT = 0x80000000u;
+const RANK_MAX = 2047.0;
 const BASE_CELL = 0.008;
+const FLYBY_RANGE = 2.5;
+const FLYBY_STRENGTH = 0.12;
 const NEAR_RADIUS = 0.0065;
 const FLASH_TIME = 0.085;
 const THIRD_STAR_CHANCE = 0.25;
@@ -58,7 +75,7 @@ fn midpoint(path: Motion) -> vec3<f32> {
 }
 
 fn sweep_half_size(path: Motion) -> vec3<f32> {
-    return abs(path.velocity_radius.w) + 0.5 * p.dt * abs(path.velocity_radius.xyz);
+    return FLYBY_RANGE * abs(path.velocity_radius.w) + 0.5 * p.dt * abs(path.velocity_radius.xyz);
 }
 
 fn grid_cell(point: vec3<f32>, width: f32) -> vec3<i32> {
@@ -137,6 +154,32 @@ fn candidate_time(a: Motion, b: Motion) -> f32 {
     );
 }
 
+fn closest_approach(delta: vec3<f32>, sweep: vec3<f32>) -> f32 {
+    let speed_squared = dot(sweep, sweep);
+    if speed_squared <= 1e-20 { return 2.0; }
+    return -dot(delta, sweep) / speed_squared;
+}
+
+fn interaction_rank(a: Motion, b: Motion) -> u32 {
+    let delta = b.start_mass.xyz - a.start_mass.xyz;
+    let sweep = p.dt * (b.velocity_radius.xyz - a.velocity_radius.xyz);
+    let radii = abs(a.velocity_radius.w) + abs(b.velocity_radius.w);
+    let limit = FLYBY_RANGE * radii;
+    // Most pairs from the same grid cells are too far apart along at least one axis.
+    if any(abs(delta + 0.5 * sweep) > vec3(limit) + 0.5 * abs(sweep)) { return NO_CONTACT; }
+    let time = contact_time(delta, sweep, radii);
+    if time <= 1.0 { return u32(time * RANK_MAX) << INDEX_BITS; }
+
+    let closest = closest_approach(delta, sweep);
+    if closest < 0.0 || closest >= 1.0 { return NO_CONTACT; }
+    let miss = delta + sweep * closest;
+    let miss_squared = dot(miss, miss);
+    if miss_squared >= limit * limit { return NO_CONTACT; }
+    // A real contact always wins. Among flybys, prefer the closest relative to body size.
+    let rank = u32(miss_squared / (limit * limit) * (RANK_MAX - 1.0));
+    return FLYBY_BIT | (rank << INDEX_BITS);
+}
+
 @compute @workgroup_size(128)
 fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
@@ -169,11 +212,10 @@ fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
                         // The smaller sweep tests unequal tiers. In a shared tier
                         // the lower slot index tests the pair.
                         if tier == own_tier && other <= index { continue; }
-                        let time = candidate_time(path, paths[other]);
-                        if time <= 1.0 {
-                            let time_key = u32(time * 4094.0) << INDEX_BITS;
-                            best = min(best, time_key | other);
-                            atomicMin(&choices[other], time_key | index);
+                        let rank = interaction_rank(path, paths[other]);
+                        if rank != NO_CONTACT {
+                            best = min(best, rank | other);
+                            atomicMin(&choices[other], rank | index);
                         }
                     }
                 }
@@ -192,12 +234,13 @@ fn member_radius(mass: f32, hole: bool) -> f32 {
     return p.reference_radius * pow(mass / p.reference_mass, 1.0 / 3.0);
 }
 
-fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>, hole: bool) -> Body {
+fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>, spin: vec3<f32>, hole: bool) -> Body {
     let is_hole = hole || mass >= p.collapse_mass;
     return Body(
         vec4(position, mass),
         vec4(velocity, member_radius(mass, is_hole)),
         select(style, vec4(0.0), is_hole),
+        vec4(spin, 0.0),
     );
 }
 
@@ -216,60 +259,82 @@ fn contact_normal(delta: vec3<f32>, relative: vec3<f32>) -> vec3<f32> {
     return vec3(1.0, 0.0, 0.0);
 }
 
-fn split_three(
-    first: u32, second: u32, third: u32, masses: vec3<f32>,
-    center: vec3<f32>, velocity: vec3<f32>, normal: vec3<f32>, relative: vec3<f32>,
-    available_energy_twice: f32, remainder: f32,
-) {
+fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, impact: Impact) {
     let style_a = bodies[first].appearance;
     let style_b = bodies[second].appearance;
     let mass = masses.x + masses.y + masses.z;
-    let radius = max(max(abs(member_radius(masses.x, masses.x >= p.collapse_mass)),
-        abs(member_radius(masses.y, masses.y >= p.collapse_mass))), abs(member_radius(masses.z, masses.z >= p.collapse_mass)));
-    let sideways = relative - normal * dot(relative, normal);
+    let radii = abs(vec3(member_radius(masses.x, masses.x >= p.collapse_mass),
+        member_radius(masses.y, masses.y >= p.collapse_mass), member_radius(masses.z, masses.z >= p.collapse_mass)));
+    let spacing = 1.45 * max(radii.x, max(radii.y, radii.z));
+    let normal = impact.normal;
+    let sideways = impact.relative - normal * dot(impact.relative, normal);
     let axis = select(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), abs(normal.x) > 0.75);
     var tangent = normalize(cross(normal, axis));
     if dot(sideways, sideways) > 1e-20 { tangent = normalize(sideways); }
 
-    // Center a small triangle on the original center of mass. Giving all
-    // members the same expansion rate separates them and balances momentum.
+    // Expand and rotate a triangle around the center of mass. The rotation
+    // and expansion velocities are perpendicular, so their budgets add.
     let offsets = array<vec3<f32>, 3>(-normal, normal, tangent);
     let offset_center = (masses.x * offsets[0] + masses.y * offsets[1] + masses.z * offsets[2]) / mass;
-    let a = offsets[0] - offset_center;
-    let b = offsets[1] - offset_center;
-    let c = offsets[2] - offset_center;
+    let a = spacing * (offsets[0] - offset_center);
+    let b = spacing * (offsets[1] - offset_center);
+    let c = spacing * (offsets[2] - offset_center);
     let inertia = masses.x * dot(a, a) + masses.y * dot(b, b) + masses.z * dot(c, c);
-    let expansion = sqrt(0.60 * available_energy_twice / inertia);
-    let spacing = 1.45 * radius;
-    let va = velocity + a * expansion;
-    let vb = velocity + b * expansion;
-    let vc = velocity + c * expansion;
-    bodies[first] = remnant(center + a * spacing + va * remainder, va, masses.x, style_a, false);
-    bodies[second] = remnant(center + b * spacing + vb * remainder, vb, masses.y, style_b, false);
-    bodies[third] = remnant(center + c * spacing + vc * remainder, vc, masses.z, mix(style_a, style_b, 0.5), false);
+    let expansion = sqrt(0.60 * impact.orbital_energy_twice / inertia);
+    let omega = rotational_velocity(array<vec3<f32>, 3>(a, b, c), masses, impact.angular, 0.40 * impact.orbital_energy_twice);
+    let turn_a = cross(omega, a);
+    let turn_b = cross(omega, b);
+    let turn_c = cross(omega, c);
+    let orbital = masses.x * cross(a, turn_a) + masses.y * cross(b, turn_b) + masses.z * cross(c, turn_c);
+    let spin = impact.angular - orbital;
+    let moments = vec3(moment_of_inertia(masses.x, radii.x),
+        moment_of_inertia(masses.y, radii.y), moment_of_inertia(masses.z, radii.z));
+    let weights = moments / (moments.x + moments.y + moments.z);
+    let spin_a = spin * weights.x;
+    let spin_b = spin * weights.y;
+    let va = impact.velocity + a * expansion + turn_a;
+    let vb = impact.velocity + b * expansion + turn_b;
+    let vc = impact.velocity + c * expansion + turn_c;
+    bodies[first] = remnant(impact.center + a + va * impact.remainder, va, masses.x, style_a, spin_a, false);
+    bodies[second] = remnant(impact.center + b + vb * impact.remainder, vb, masses.y, style_b, spin_b, false);
+    bodies[third] = remnant(impact.center + c + vc * impact.remainder, vc, masses.z,
+        mix(style_a, style_b, 0.5), spin - spin_a - spin_b, false);
 }
 
-fn exchange(
-    first: u32, second: u32, input_masses: vec2<f32>, center: vec3<f32>, velocity: vec3<f32>,
-    normal: vec3<f32>, relative: vec3<f32>, escape_speed: f32, directness: f32, remainder: f32,
-) {
-    let a_donates = input_masses.x <= input_masses.y;
-    let donor = min(input_masses.x, input_masses.y);
+fn exchange(first: u32, second: u32, impact: Impact, escape_speed: f32, directness: f32) {
+    let a_donates = impact.masses.x <= impact.masses.y;
+    let donor = min(impact.masses.x, impact.masses.y);
     let transfer = max(0.0, min(donor - p.minimum_mass, donor * mix(0.04, 0.18, directness)));
-    let first_mass = input_masses.x + select(transfer, -transfer, a_donates);
-    let total = input_masses.x + input_masses.y;
+    let first_mass = impact.masses.x + select(transfer, -transfer, a_donates);
+    let total = impact.masses.x + impact.masses.y;
     let second_mass = total - first_mass;
     let fraction = first_mass / total;
+    let reduced_mass = second_mass * fraction;
+    let normal = impact.normal;
+    let relative = impact.relative;
     let normal_speed = dot(relative, normal);
     let tangent = relative - normal * normal_speed;
-    let outgoing = tangent * 0.85 + normal * max(-normal_speed * 0.55, 0.08 * escape_speed);
-    let va = velocity - outgoing * (1.0 - fraction);
-    let vb = velocity + outgoing * fraction;
+    let max_speed_squared = impact.orbital_energy_twice / reduced_mass;
+    let rebound = min(max(-normal_speed * 0.55, 0.08 * escape_speed), sqrt(max_speed_squared));
+    let slide = tangent - 0.15 * surface_slip(impact.spins, impact.radii, normal, relative);
+    let slide_squared = dot(slide, slide);
+    let slide_budget = max(0.0, max_speed_squared - rebound * rebound);
+    let outgoing = normal * rebound + slide * sqrt(min(1.0, slide_budget / max(slide_squared, 1e-20)));
+    let va = impact.velocity - outgoing * (1.0 - fraction);
+    let vb = impact.velocity + outgoing * fraction;
     let radius_a = abs(member_radius(first_mass, first_mass >= p.collapse_mass));
     let radius_b = abs(member_radius(second_mass, second_mass >= p.collapse_mass));
     let gap = normal * (1.02 * (radius_a + radius_b));
-    bodies[first] = remnant(center - gap * (1.0 - fraction) + va * remainder, va, first_mass, bodies[first].appearance, false);
-    bodies[second] = remnant(center + gap * fraction + vb * remainder, vb, second_mass, bodies[second].appearance, false);
+    let spin = impact.angular - reduced_mass * cross(gap, outgoing);
+    let carried = select(impact.spins.second, -impact.spins.first, a_donates) * (transfer / donor);
+    let inertia_a = moment_of_inertia(first_mass, radius_a);
+    let inertia_b = moment_of_inertia(second_mass, radius_b);
+    let correction = spin - impact.spins.first - impact.spins.second;
+    let spin_a = impact.spins.first + carried + correction * (inertia_a / (inertia_a + inertia_b));
+    bodies[first] = remnant(impact.center - gap * (1.0 - fraction) + va * impact.remainder, va,
+        first_mass, bodies[first].appearance, spin_a, false);
+    bodies[second] = remnant(impact.center + gap * fraction + vb * impact.remainder, vb,
+        second_mass, bodies[second].appearance, spin - spin_a, false);
 }
 
 fn third_star_roll(first: u32, second: u32) -> f32 {
@@ -284,26 +349,33 @@ fn third_star_roll(first: u32, second: u32) -> f32 {
 fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     let time = candidate_time(a, b) * p.dt;
     let remainder = max(0.0, p.dt - time);
-    let a_pos = a.start_mass.xyz + a.velocity_radius.xyz * time;
-    let b_pos = b.start_mass.xyz + b.velocity_radius.xyz * time;
     let masses = vec2(a.start_mass.w, b.start_mass.w);
     let total = masses.x + masses.y;
     let fraction_b = masses.y / total;
-    let center = mix(a_pos, b_pos, fraction_b);
     let velocity = mix(a.velocity_radius.xyz, b.velocity_radius.xyz, fraction_b);
+    let center = mix(a.start_mass.xyz, b.start_mass.xyz, fraction_b) + velocity * time;
     let has_hole = min(a.velocity_radius.w, b.velocity_radius.w) < 0.0;
     let relative = b.velocity_radius.xyz - a.velocity_radius.xyz;
     let speed_squared = dot(relative, relative);
-    let escape_squared = 2.0 * total / (abs(a.velocity_radius.w) + abs(b.velocity_radius.w));
+    let radii = abs(vec2(a.velocity_radius.w, b.velocity_radius.w));
+    let escape_squared = 2.0 * total / (radii.x + radii.y);
+    let separation = b.start_mass.xyz - a.start_mass.xyz + relative * time;
+    let reduced_mass = masses.x * fraction_b;
+    // Measure orbital angular momentum in the pair's center of mass frame.
+    let spin_a = bodies[first].spin.xyz;
+    let spin_b = bodies[second].spin.xyz;
+    let angular = spin_a + spin_b + reduced_mass * cross(separation, relative);
 
     if !has_hole { flash(center); }
     if has_hole || speed_squared <= escape_squared {
         let style = mix(bodies[first].appearance, bodies[second].appearance, fraction_b);
-        bodies[first] = remnant(center + velocity * remainder, velocity, total, style, has_hole);
-        bodies[second] = Body(vec4(0.0), vec4(0.0), vec4(0.0));
+        bodies[first] = remnant(center + velocity * remainder, velocity, total, style, angular, has_hole);
+        bodies[second] = Body(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
         return NO_CONTACT;
     }
-    let normal = contact_normal(b_pos - a_pos, relative);
+    let normal = contact_normal(separation, relative);
+    let spins = PairSpin(spin_a, spin_b, vec2(moment_of_inertia(masses.x, radii.x), moment_of_inertia(masses.y, radii.y)));
+    let impact = Impact(center, velocity, normal, relative, angular, spins, masses, radii, reduced_mass * speed_squared, remainder);
     let directness = clamp(-dot(relative, normal) * inverseSqrt(speed_squared), 0.0, 1.0);
     if directness >= 0.65 && third_star_roll(first, second) < THIRD_STAR_CHANCE {
         let third_mass = min(0.28 * total, 2.0 * (min(masses.x, masses.y) - p.minimum_mass));
@@ -313,13 +385,12 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
                 let first_mass = masses.x - 0.5 * third_mass;
                 let products = vec3(first_mass, total - first_mass - third_mass, third_mass);
                 let third = vacant[slot];
-                split_three(first, second, third, products, center, velocity, normal, relative,
-                    masses.x * fraction_b * speed_squared, remainder);
+                split_three(first, second, third, products, impact);
                 return third;
             }
         }
     }
-    exchange(first, second, masses, center, velocity, normal, relative, sqrt(escape_squared), directness, remainder);
+    exchange(first, second, impact, sqrt(escape_squared), directness);
     return NO_CONTACT;
 }
 
@@ -339,6 +410,43 @@ fn resolve_and_count(first: u32, second: u32, a: Motion, b: Motion) {
     atomicAdd(&counters.resolved, 1u);
 }
 
+fn drift_body(index: u32, path: Motion, velocity: vec3<f32>, time: f32) {
+    let position = path.start_mass.xyz + path.velocity_radius.xyz * time + velocity * (p.dt - time);
+    bodies[index].position_mass = vec4(position, path.start_mass.w);
+    bodies[index].velocity_radius = vec4(velocity, path.velocity_radius.w);
+}
+
+fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
+    let start = b.start_mass.xyz - a.start_mass.xyz;
+    let relative = b.velocity_radius.xyz - a.velocity_radius.xyz;
+    let sweep = p.dt * relative;
+    let closest = closest_approach(start, sweep);
+    let time = closest * p.dt;
+    let separation = start + sweep * closest;
+    let distance = length(separation);
+    let normal = separation / distance;
+    let radii = abs(vec2(a.velocity_radius.w, b.velocity_radius.w));
+    let radii_sum = radii.x + radii.y;
+    let masses = vec2(a.start_mass.w, b.start_mass.w);
+    let spins = PairSpin(bodies[first].spin.xyz, bodies[second].spin.xyz,
+        vec2(moment_of_inertia(masses.x, radii.x), moment_of_inertia(masses.y, radii.y)));
+
+    // Apply the impulse at a common point on the line between the bodies.
+    // Both lever arms together span the separation, so the spin torques
+    // cancel the change in orbital angular momentum.
+    let arms = radii * (distance / radii_sum);
+    let inverse_masses = 1.0 / masses;
+    let inverse_effective_mass = inverse_masses.x + inverse_masses.y + dot(arms, arms / spins.inertia);
+    let falloff = clamp((FLYBY_RANGE - distance / radii_sum) / (FLYBY_RANGE - 1.0), 0.0, 1.0);
+    let coupling = FLYBY_STRENGTH * falloff * falloff / inverse_effective_mass;
+    let impulse = -coupling * surface_slip(spins, arms, normal, relative);
+    let torque = cross(normal, impulse);
+    bodies[first].spin = vec4(spins.first - arms.x * torque, 0.0);
+    bodies[second].spin = vec4(spins.second - arms.y * torque, 0.0);
+    drift_body(first, a, a.velocity_radius.xyz - impulse * inverse_masses.x, time);
+    drift_body(second, b, b.velocity_radius.xyz + impulse * inverse_masses.y, time);
+}
+
 @compute @workgroup_size(128)
 fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
@@ -353,12 +461,17 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
         // The pair can be changed only by its lower-index member, and only
         // when both participants chose this same contact from the snapshot.
         if other_choice != NO_CONTACT && (other_choice & INDEX_MASK) == index {
-            if index < other { resolve_and_count(index, other, path, paths[other]); }
+            if index < other {
+                if (choice & FLYBY_BIT) != 0u {
+                    resolve_flyby(index, other, path, paths[other]);
+                } else {
+                    resolve_and_count(index, other, path, paths[other]);
+                }
+            }
             return;
         }
     }
-    bodies[index].position_mass = vec4(path.start_mass.xyz + path.velocity_radius.xyz * p.dt, path.start_mass.w);
-    bodies[index].velocity_radius = path.velocity_radius;
+    drift_body(index, path, path.velocity_radius.xyz, 0.0);
 }
 
 fn near_miss(probe: Motion, probe_index: u32) -> vec4<f32> {

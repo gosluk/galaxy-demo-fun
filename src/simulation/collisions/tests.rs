@@ -64,35 +64,62 @@ fn star(rules: StellarRules, x: f32, y: f32, vx: f32, mass_ratio: f32) -> Body {
 
 fn assert_conserved(before: &[Body], after: &[Body], expected_live: usize, reference_mass: f32) {
     let totals = |bodies: &[Body]| {
-        let mut result = [0.0_f64; 4];
+        let mut result = [0.0_f64; 7];
         for body in bodies {
             let mass = f64::from(body.position_mass[3]) / f64::from(reference_mass);
+            let position = body.position_mass.map(f64::from);
+            let velocity = body.velocity_radius.map(f64::from);
             result[0] += mass;
             for axis in 0..3 {
-                result[axis + 1] += mass * f64::from(body.velocity_radius[axis]);
+                let j = (axis + 1) % 3;
+                let k = (axis + 2) % 3;
+                result[axis + 1] += mass * velocity[axis];
+                result[axis + 4] += mass * (position[j] * velocity[k] - position[k] * velocity[j])
+                    + f64::from(body.spin[axis]) / f64::from(reference_mass);
             }
         }
         result
     };
     assert_eq!(after.iter().filter(|p| p.position_mass[3] > 0.0).count(), expected_live, "{after:?}");
-    for (a, b) in totals(before).into_iter().zip(totals(after)) {
-        assert!((a - b).abs() < 1e-5, "totals differ: {a} and {b}");
+    for (i, (a, b)) in totals(before).into_iter().zip(totals(after)).enumerate() {
+        let tolerance = if i < 4 { 1e-5 } else { 3e-9 };
+        assert!((a - b).abs() < tolerance, "conserved component {i} differs: {a} and {b}");
     }
 }
 
+fn kinetic_energy(bodies: &[Body], include_spin: bool) -> f64 {
+    bodies.iter().filter(|body| body.position_mass[3] > 0.0).map(|body| {
+        let mass = f64::from(body.position_mass[3]);
+        let radius = f64::from(body.velocity_radius[3]);
+        let translation = body.velocity_radius[..3].iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() * mass;
+        let rotation = if include_spin {
+            body.spin[..3].iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / (0.4 * mass * radius * radius)
+        } else {
+            0.0
+        };
+        0.5 * (translation + rotation)
+    }).sum()
+}
+
 #[test]
-fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
+fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
     let Some((device, queue)) = gpu() else {
         eprintln!("Skipping stellar collisions GPU test without a graphics adapter");
         return;
     };
     let rules = StellarRules::new(2.7e-8);
-    let new_star = |x, y, vx, ratio| star(rules, x, y, vx, ratio);
+    let new_star = |x, y, vx, ratio| {
+        let mut body = star(rules, x, y, vx, ratio);
+        let scale = body.position_mass[3] * body.velocity_radius[3];
+        body.spin = [0.006 * scale, -0.004 * scale, 0.008 * scale, 0.0];
+        body
+    };
 
-    let slow = [new_star(-0.0003, 0.0, 0.008, 1.0), new_star(0.0003, 0.0, -0.004, 1.0)];
+    let slow = [new_star(-0.0003, 0.00010, 0.008, 1.0), new_star(0.0003, 0.0, -0.004, 1.0)];
     let (merged, light) = step(&device, &queue, &slow, rules, 1);
     assert_conserved(&slow, &merged, 1, rules.reference_mass);
     assert!(merged[0].velocity_radius[3] > slow[0].velocity_radius[3]);
+    assert_eq!(merged[1].spin, [0.0; 4]);
     assert_eq!(light.iter().filter(|l| l[3] > 0.0).count(), 1);
 
     let fast = [new_star(0.0, 0.0, 0.0, 1.0), new_star(0.01, 0.0, -0.6, 1.0), Body::zeroed()];
@@ -159,6 +186,70 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
     let (passed, light) = step(&device, &queue, &near, rules, 0);
     assert_conserved(&near, &passed, 2, rules.reference_mass);
     assert!(light[0][3] > 0.0);
+}
+
+#[test]
+fn gpu_spin_changes_exchange_and_split_trajectories() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping spin collision GPU test without a graphics adapter");
+        return;
+    };
+    let rules = StellarRules::new(2.7e-8);
+    let a = star(rules, 0.0, 0.0, 0.0, 1.0);
+    let b = star(rules, 0.01, 0.0, -0.6, 1.0);
+    let run = |direction: f32, split: bool| {
+        let mut a = a;
+        a.spin[2] = direction * 0.02 * a.position_mass[3] * a.velocity_radius[3];
+        let vacant = Body::zeroed();
+        let input = if split { [vacant, a, b] } else { [a, b, vacant] };
+        let (output, _) = step(&device, &queue, &input, rules, 1);
+        assert_conserved(&input, &output, if split { 3 } else { 2 }, rules.reference_mass);
+        assert!(kinetic_energy(&output, false) <= kinetic_energy(&input, false));
+        output
+    };
+    for split in [false, true] {
+        let forward = run(1.0, split);
+        let reverse = run(-1.0, split);
+        let index = usize::from(split);
+        let a_sideways = forward[index].velocity_radius[1] - a.velocity_radius[1];
+        let b_sideways = reverse[index].velocity_radius[1] - a.velocity_radius[1];
+        assert!(a_sideways.abs() > 1e-5);
+        assert!((a_sideways + b_sideways).abs() < 1e-6, "{a_sideways} and {b_sideways}");
+    }
+}
+
+#[test]
+fn gpu_black_hole_spin_deflects_a_flyby_and_collision_takes_priority() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping spin flyby GPU test without a graphics adapter");
+        return;
+    };
+    let rules = StellarRules::new(2.7e-8);
+    let mass = rules.collapse_mass;
+    let radius = rules.capture_radius_at_collapse;
+    let mut hole = Body::new([0.0; 3], [0.0; 3], mass);
+    hole.velocity_radius[3] = -radius;
+    let mut passer = star(rules, 0.003, 0.00056, -0.12, 1.0);
+    passer.velocity_radius[1] = 0.0;
+    let mut deflections = [0.0; 3];
+    for (i, direction) in [-1.0, 0.0, 1.0].into_iter().enumerate() {
+        hole.spin[0] = direction * 0.4 * mass * radius * 0.04;
+        let input = [hole, passer];
+        let (output, lights) = step(&device, &queue, &input, rules, 0);
+        assert_conserved(&input, &output, 2, rules.reference_mass);
+        assert!(kinetic_energy(&output, true) < kinetic_energy(&input, true));
+        assert!(lights.iter().all(|l| l[3] == 0.0));
+        deflections[i] = output[1].velocity_radius[2];
+    }
+    assert_eq!(deflections[1], 0.0);
+    assert!(deflections[2].abs() > 1e-5);
+    assert!((deflections[0] + deflections[2]).abs() < 1e-7);
+
+    let mut incoming = passer;
+    incoming.position_mass[1] = 0.0;
+    let (output, _) = step(&device, &queue, &[hole, passer, incoming], rules, 1);
+    assert_eq!(output[1].velocity_radius, passer.velocity_radius);
+    assert_eq!(output[2].position_mass[3], 0.0);
 }
 
 #[test]

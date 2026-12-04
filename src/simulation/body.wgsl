@@ -3,6 +3,7 @@ struct Body {
     position_mass: vec4<f32>,
     velocity_radius: vec4<f32>,
     appearance: vec4<f32>,
+    spin: vec4<f32>,
 }
 
 struct Motion {

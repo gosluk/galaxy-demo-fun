@@ -24,6 +24,7 @@ struct Progenitor {
 impl InitialScene {
     pub fn new(impact: f32) -> Self {
         let mut random = Random(0x1995_cafe);
+        let mut spin_random = Random(0x8f67_c244);
         // Equal and opposite bulk momenta. The initial relative velocity is
         // below the two-body escape speed throughout the supported range.
         let separation = [3.45, -0.95, 0.85];
@@ -49,8 +50,8 @@ impl InitialScene {
             sky: Vec::new(),
             stellar_rules: StellarRules::new(reference_mass),
         };
-        scene.seed(&primary, &mut random, 512, primary_stars);
-        scene.seed(&secondary, &mut random, 384, secondary_stars);
+        scene.seed(&primary, &mut random, &mut spin_random, 512, primary_stars);
+        scene.seed(&secondary, &mut random, &mut spin_random, 384, secondary_stars);
         scene.sky.extend((0..12_000).map(|_| {
             let [x, y, z] = random.direction();
             [x, y, z, 0.08 + random.unit() * 0.32]
@@ -62,7 +63,9 @@ impl InitialScene {
         self.stellar_rules.reference_radius
     }
 
-    fn seed(&mut self, group: &Progenitor, random: &mut Random, halo_count: usize, star_count: usize) {
+    fn seed(
+        &mut self, group: &Progenitor, random: &mut Random, spin_random: &mut Random, halo_count: usize, star_count: usize,
+    ) {
         let start = self.bodies.len();
         self.bodies.extend(
             (0..halo_count).map(|_| group.halo_particle(random, 0.8 * group.mass / halo_count as f32)),
@@ -79,7 +82,14 @@ impl InitialScene {
         let mass_per_weight = (0.2 * f64::from(group.mass) / weights) as f32;
         for star in &mut self.bodies[first_star..] {
             star.position_mass[3] *= mass_per_weight;
-            star.velocity_radius[3] = self.stellar_rules.star_radius(star.position_mass[3]);
+            let mass = star.position_mass[3];
+            let radius = self.stellar_rules.star_radius(mass);
+            star.velocity_radius[3] = radius;
+            // Seed between 5% and 65% of the rotation rate at a star's surface breakup speed.
+            // The sphere inertia factor (2/5) matches moment_of_inertia in spin.wgsl.
+            let spin = (0.05 + 0.60 * spin_random.unit()) * (0.4 * mass * radius) * (mass / radius).sqrt();
+            let [x, y, z] = scaled(spin_random.direction(), spin);
+            star.spin = [x, y, z, 0.0];
         }
 
         // Preserve the initial centers and bulk velocities of the two discs and haloes.
