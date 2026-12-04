@@ -2,12 +2,12 @@
 // one shared space, and the simulation has no galaxy membership.
 use std::f32::consts::TAU;
 
-use super::{Particle, SOFTENING};
+use super::{collisions::StellarRules, Body, SOFTENING};
 
 pub struct InitialScene {
-    pub mass: Vec<Particle>,
-    pub stars: Vec<Particle>,
-    pub appearance: Vec<[f32; 4]>,
+    pub bodies: Vec<Body>,
+    pub sky: Vec<[f32; 4]>,
+    pub(super) stellar_rules: StellarRules,
 }
 
 struct Progenitor {
@@ -23,7 +23,6 @@ struct Progenitor {
 
 impl InitialScene {
     pub fn new(impact: f32) -> Self {
-        let mut scene = Self { mass: Vec::new(), stars: Vec::new(), appearance: Vec::new() };
         let mut random = Random(0x1995_cafe);
         // Equal and opposite bulk momenta. The initial relative velocity is
         // below the two-body escape speed throughout the supported range.
@@ -42,68 +41,69 @@ impl InitialScene {
             center: scaled(separation, 0.65),
             velocity: scaled(relative_velocity, 0.65),
         };
-        scene.seed(&primary, &mut random, 512, 192, 260_000);
-        scene.seed(&secondary, &mut random, 384, 128, 58_000);
-        // Keep the original mass samples and bulk orbit when adding tracers.
-        let mut extra = Random(0x1995_fe75);
-        scene.seed_tracers(&primary, &mut extra, 260_000);
-        scene.seed_tracers(&secondary, &mut extra, 58_000);
-
-        // Directions on the sky sphere are stored after the simulated stars.
-        scene.appearance.extend((0..12_000).map(|_| {
+        let primary_stars = 520_000;
+        let secondary_stars = 116_000;
+        let reference_mass = 0.2 * (primary.mass + secondary.mass) / (primary_stars + secondary_stars) as f32;
+        let mut scene = Self {
+            bodies: Vec::with_capacity(primary_stars + secondary_stars + 896),
+            sky: Vec::new(),
+            stellar_rules: StellarRules::new(reference_mass),
+        };
+        scene.seed(&primary, &mut random, 512, primary_stars);
+        scene.seed(&secondary, &mut random, 384, secondary_stars);
+        scene.sky.extend((0..12_000).map(|_| {
             let [x, y, z] = random.direction();
             [x, y, z, 0.08 + random.unit() * 0.32]
         }));
         scene
     }
 
-    fn seed(
-        &mut self, group: &Progenitor, random: &mut Random,
-        halo_count: usize, disc_count: usize, star_count: usize,
-    ) {
-        let start = self.mass.len();
-        for _ in 0..halo_count {
-            self.mass.push(group.halo_particle(random, 0.8 * group.mass / halo_count as f32));
-        }
-        for _ in 0..disc_count {
-            let (mut particle, _) = group.disc_particle(random);
-            particle.position_mass[3] = 0.2 * group.mass / disc_count as f32;
-            self.mass.push(particle);
-        }
-
-        // Recenter finite samples so the initial orbit doesn't depend on
-        // accidental bulk drift of the sampled live mass.
-        let sample = &mut self.mass[start..];
-        let mut offset = [0.0; 3];
-        let mut drift = [0.0; 3];
-        for particle in sample.iter() {
-            let fraction = particle.position_mass[3] / group.mass;
-            for axis in 0..3 {
-                offset[axis] += fraction * (particle.position_mass[axis] - group.center[axis]);
-                drift[axis] += fraction * (particle.velocity[axis] - group.velocity[axis]);
-            }
-        }
-        for particle in sample {
-            for axis in 0..3 {
-                particle.position_mass[axis] -= offset[axis];
-                particle.velocity[axis] -= drift[axis];
-            }
-        }
-
-        self.seed_tracers(group, random, star_count);
+    pub fn reference_radius(&self) -> f32 {
+        self.stellar_rules.reference_radius
     }
 
-    fn seed_tracers(&mut self, group: &Progenitor, random: &mut Random, count: usize) {
-        for _ in 0..count {
-            let (particle, color) = group.disc_particle(random);
-            self.stars.push(particle);
-            self.appearance.push(color);
+    fn seed(&mut self, group: &Progenitor, random: &mut Random, halo_count: usize, star_count: usize) {
+        let start = self.bodies.len();
+        self.bodies.extend(
+            (0..halo_count).map(|_| group.halo_particle(random, 0.8 * group.mass / halo_count as f32)),
+        );
+        let first_star = self.bodies.len();
+        let mut weights = 0.0_f64;
+        for _ in 0..star_count {
+            let mut star = group.disc_particle(random);
+            let weight = 0.35 + 3.0 * random.unit().powi(3);
+            star.position_mass[3] = weight;
+            self.bodies.push(star);
+            weights += f64::from(weight);
+        }
+        let mass_per_weight = (0.2 * f64::from(group.mass) / weights) as f32;
+        for star in &mut self.bodies[first_star..] {
+            star.position_mass[3] *= mass_per_weight;
+            star.velocity_radius[3] = self.stellar_rules.star_radius(star.position_mass[3]);
+        }
+
+        // Preserve the initial centers and bulk velocities of the two discs and haloes.
+        let sample = &mut self.bodies[start..];
+        let mut offset = [0.0_f64; 3];
+        let mut drift = [0.0_f64; 3];
+        for body in sample.iter() {
+            let fraction = f64::from(body.position_mass[3]) / f64::from(group.mass);
+            for axis in 0..3 {
+                offset[axis] += fraction * f64::from(body.position_mass[axis] - group.center[axis]);
+                drift[axis] += fraction * f64::from(body.velocity_radius[axis] - group.velocity[axis]);
+            }
+        }
+        for body in sample {
+            for axis in 0..3 {
+                body.position_mass[axis] -= offset[axis] as f32;
+                body.velocity_radius[axis] -= drift[axis] as f32;
+            }
         }
     }
 }
 
 impl Progenitor {
-    fn halo_particle(&self, random: &mut Random, mass: f32) -> Particle {
+    fn halo_particle(&self, random: &mut Random, mass: f32) -> Body {
         // Truncated Plummer halo. Draw speeds from its isotropic distribution.
         let u = (0.94 * random.unit()).powf(2.0 / 3.0);
         let radius = self.halo_scale * (u / (1.0 - u)).sqrt();
@@ -116,10 +116,10 @@ impl Progenitor {
             }
         };
         let velocity = scaled(random.direction(), fraction * escape);
-        Particle::new(add(position, self.center), add(velocity, self.velocity), mass)
+        Body::new(add(position, self.center), add(velocity, self.velocity), mass)
     }
 
-    fn disc_particle(&self, random: &mut Random) -> (Particle, [f32; 4]) {
+    fn disc_particle(&self, random: &mut Random) -> Body {
         let radius = loop {
             let r = -self.disc_scale * (random.unit().max(1e-7) * random.unit().max(1e-7)).ln();
             if r < 4.8 * self.disc_scale { break r; }
@@ -135,18 +135,18 @@ impl Progenitor {
         let radial = 0.08 * radius * omega * random.centered();
         let velocity = [radial * cos - tangential * sin, radial * sin + tangential * cos, thickness * omega * random.centered()];
         let position = self.orient([radius * cos, radius * sin, z]);
-        let particle = Particle::new(add(position, self.center), add(self.orient(velocity), self.velocity), 0.0);
+        let mut star = Body::new(add(position, self.center), add(self.orient(velocity), self.velocity), 0.0);
 
         let warmth = (-radius / (0.85 * self.disc_scale)).exp();
         let variation = random.unit();
         let brightness = 0.5 * (0.05 + 1.28 * random.unit().powf(2.5));
-        let color = [
+        star.appearance = [
             self.tint[0] * (0.43 + 0.50 * warmth + 0.16 * variation),
             self.tint[1] * (0.53 + 0.22 * warmth + 0.14 * variation),
             self.tint[2] * (1.0 - 0.48 * warmth),
             brightness,
         ];
-        (particle, color)
+        star
     }
 
     fn orient(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {

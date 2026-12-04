@@ -1,8 +1,8 @@
 mod hud;
 
 use crate::{
-    camera::{MassReadback, Projection, View},
-    simulation::{InitialScene, Particle, Simulation},
+    camera::{Framing, MassReadback, Projection, View},
+    simulation::{body_shader, InitialScene, Simulation},
 };
 use hud::{Hud, LimitCaption};
 use std::{error::Error, sync::Arc};
@@ -20,8 +20,10 @@ struct Params {
     clip_per_unit: [f32; 2],
     prediction: f32,
     sprite_scale: f32,
-    star_count: u32,
-    pad: u32,
+    body_count: u32,
+    sky_count: u32,
+    inverse_reference_radius: f32,
+    pad: [f32; 3],
 }
 
 pub struct Renderer {
@@ -32,7 +34,8 @@ pub struct Renderer {
     star_pipeline: wgpu::RenderPipeline,
     simulation: Simulation,
     follow: MassReadback,
-    star_count: u32,
+    sky_count: u32,
+    inverse_reference_radius: f32,
     tone_pipeline: wgpu::RenderPipeline,
     stars_group: wgpu::BindGroup,
     tone_layout: wgpu::BindGroupLayout,
@@ -69,11 +72,12 @@ impl Renderer {
         };
         surface.configure(&device, &config);
         let simulation = Simulation::new(&device, scene);
-        let follow = MassReadback::new(&device, &scene.mass);
-        let star_count = scene.stars.len() as u32;
+        let follow = MassReadback::new(&device, simulation.camera_mass_size());
+        let sky_count = scene.sky.len() as u32;
+        let inverse_reference_radius = scene.reference_radius().recip();
         let star_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Star colors and sky directions"),
-            contents: bytemuck::cast_slice(&scene.appearance),
+            label: Some("Sky directions and brightness"),
+            contents: bytemuck::cast_slice(&scene.sky),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -94,7 +98,7 @@ impl Renderer {
         let stars_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &stars_layout, entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: star_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: simulation.stars.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: simulation.bodies.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: spark_lights.as_entire_binding() },
         ] });
         let hud = device.create_buffer(&wgpu::BufferDescriptor {
@@ -107,14 +111,14 @@ impl Renderer {
             wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
         ] });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Stars"), source: wgpu::ShaderSource::Wgsl(include_str!("stars.wgsl").into()) });
+        let shader = body_shader(&device, "Stars", include_str!("stars.wgsl"));
         let tone_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Tone mapping"), source: wgpu::ShaderSource::Wgsl(include_str!("tonemap.wgsl").into()) });
         let star_pipeline = Self::pipeline(&device, &shader, &stars_layout, wgpu::TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE }));
         let tone_pipeline = Self::pipeline(&device, &tone_shader, &tone_layout, format, None);
         let (light, tone_group) = Self::light_target(&device, &config, &tone_layout, &hud);
-        let count = scene.appearance.len() as u32 + spark_count;
+        let count = simulation.capacity + sky_count + spark_count;
         Ok(Self {
-            surface, device, queue, config, star_pipeline, simulation, follow, star_count,
+            surface, device, queue, config, star_pipeline, simulation, follow, sky_count, inverse_reference_radius,
             tone_pipeline, stars_group, tone_layout, tone_group, light, params, hud,
             count, limit_caption: LimitCaption::default(),
         })
@@ -154,7 +158,7 @@ impl Renderer {
         Projection::new([self.config.width as f32, self.config.height as f32])
     }
 
-    pub fn follow_mass(&mut self, time: f32) -> Option<&[Particle]> {
+    pub fn follow_framing(&mut self, time: f32) -> Option<&Framing> {
         self.follow.latest(&self.device, time)
     }
 
@@ -171,7 +175,9 @@ impl Renderer {
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let (prediction, limited) = self.simulation.advance(&mut encoder, time, multiplier);
-        let sample_requested = tracking_mass && self.follow.copy_if_due(&mut encoder, self.simulation.current_mass(), time);
+        let sample_requested = tracking_mass && self.follow.copy_if_due(time, |target| {
+            self.simulation.copy_camera_mass(&mut encoder, target);
+        });
         let projection = self.projection();
         let pad_vec = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
         let [right, down, forward] = camera.axes.map(pad_vec);
@@ -181,8 +187,10 @@ impl Renderer {
             clip_per_unit: projection.clip_per_unit,
             prediction,
             sprite_scale: projection.sprite_scale,
-            star_count: self.star_count,
-            pad: 0,
+            body_count: self.simulation.capacity,
+            sky_count: self.sky_count,
+            inverse_reference_radius: self.inverse_reference_radius,
+            pad: [0.0; 3],
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let show_limit = self.limit_caption.update(time, limited);

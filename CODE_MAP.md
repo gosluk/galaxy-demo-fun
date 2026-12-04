@@ -8,41 +8,45 @@ Start here to find where a change belongs. [README.md](README.md) describes how 
 | --- | --- | --- |
 | Window, keyboard bindings, speed range, or `--impact` parsing | [app.rs](src/app.rs), `App::handle_key`, `App::handle_window_event`, and `encounter_impact` | [camera module](src/camera/mod.rs) for what camera commands do. [README.md](README.md) for user-facing controls. |
 | Manual camera movement, orbit, or field of view | [camera module](src/camera/mod.rs), `Camera`, `View`, and `Projection` | [follow.rs](src/camera/follow.rs) uses the same projection for framing. [render module](src/render/mod.rs) sends it to [stars.wgsl](src/render/stars.wgsl). |
-| Follow target, outliers, or automatic framing | [follow.rs](src/camera/follow.rs), `Framing::from_mass`, `distance`, and `position` | `Camera::update` in [camera module](src/camera/mod.rs) applies easing. `MassReadback` handles asynchronous copies. |
-| Number, shape, or colors of galaxies or stars | [galaxy.rs](src/simulation/galaxy.rs), `InitialScene::new`, `Progenitor::disc_particle`, and `halo_particle` | Initial conditions only. Star glow size is a rendering setting in [stars.wgsl](src/render/stars.wgsl). |
-| Simulation speed, integration, or gravity performance | [simulation module](src/simulation/mod.rs), `Simulation::advance` and `step`; [gravity.wgsl](src/simulation/gravity.wgsl) | [app.rs](src/app.rs) owns the requested speed range. `LIMIT` reflects the step budget. |
-| Spark density, trigger distance, lifetime, or brightness | [sparks.rs](src/simulation/sparks.rs) sets the sample rates; [sparks.wgsl](src/simulation/sparks.wgsl) finds encounters and ages lights | [stars.wgsl](src/render/stars.wgsl) draws spark color, size, and fade from the remaining lifetime. |
+| Follow target, outliers, or automatic framing | [follow.rs](src/camera/follow.rs), `Framing::from_mass`, `distance`, and `position` | `Camera::update` in [camera module](src/camera/mod.rs) applies easing. `MassReadback` derives framing once per completed asynchronous copy. |
+| Number, shape, or colors of galaxies or stars | [galaxy.rs](src/simulation/galaxy.rs), `InitialScene::new`, `Progenitor::disc_particle`, and `halo_particle` | Starting star masses and colors are seeded here. [stars.wgsl](src/render/stars.wgsl) scales the glow separately from the collision radius. |
+| Simulation speed, integration, or gravity performance | [simulation module](src/simulation/mod.rs), `Simulation::advance`, and [gravity.rs](src/simulation/gravity.rs) | [gravity.wgsl](src/simulation/gravity.wgsl) builds and samples the mass tree. [app.rs](src/app.rs) owns the requested speed range. `LIMIT` reflects the step budget. |
+| Stellar radii, collapse, mass transfer, and collision outcomes | [collisions.rs](src/simulation/collisions.rs), `StellarRules`, and [collisions.wgsl](src/simulation/collisions.wgsl), `resolve_pair` | The collision shader handles time of contact, mass and momentum, and slot reuse. [collisions/tests.rs](src/simulation/collisions/tests.rs) runs headless GPU regression checks. |
+| Spark density, trigger distance, lifetime, or brightness | [collisions.rs](src/simulation/collisions.rs) sets the sample rate. [collisions.wgsl](src/simulation/collisions.wgsl) detects near passes and emits and ages impact flashes. | [stars.wgsl](src/render/stars.wgsl) draws lights and skips black holes. |
 | GPU initialization, window surface, or render pass order | [render module](src/render/mod.rs), `Renderer::new`, `resize`, and `render` | Modifying a shader binding also requires checking the host layout and bind group. |
 | Tone mapping or status overlay | [tonemap.wgsl](src/render/tonemap.wgsl); [hud.rs](src/render/hud.rs), `Hud::new`, `LimitCaption`, and the glyph table | The render module holds `LIMIT` across intermittent slow frames. `FOLLOW` reflects the automatic camera mode, independently of manual orbit tracking. |
 
 ## Startup and frame flow
 
-[main.rs](src/main.rs) calls `app::run`. The app parses launch options, creates the winit window, seeds `InitialScene`, and passes it to `Renderer::new`. The initial galaxies are sampling recipes. After upload, their stars and mass particles evolve in shared world coordinates without galaxy membership or a scripted path.
+[main.rs](src/main.rs) calls `app::run`. The app parses launch options, creates the winit window, seeds `InitialScene`, and passes it to `Renderer::new`. The initial galaxies are sampling recipes. After upload, their stars and halo particles evolve in shared world coordinates without galaxy membership or a scripted path.
 
 ```mermaid
 flowchart TD
     A["App::draw<br/>Time and input state"] --> B["Camera::update<br/>Uses latest completed mass sample when tracking"]
     B --> C["Renderer::render<br/>Acquire surface frame"]
     C --> D["Simulation::advance<br/>Zero or more fixed physics steps"]
-    D --> E["Copy current mass if tracking and sample is due"]
+    D --> E["Copy aggregated mass if tracking and sample is due"]
     E --> F["Draw stars, sky and sparks into HDR texture"]
     F --> G["Tone map, draw HUD and submit"]
     G --> H["Start asynchronous mass mapping if requested<br/>Present surface frame"]
     H -. "Later frames consume completed samples" .-> B
 ```
 
-Each physics step reads the current live mass buffer, writes the next mass state into the alternate buffer, samples the old mass state onto the acceleration grid, advances the tracers, and updates sparks from the new tracer positions. It then switches the active mass buffer. Tracers use interpolated grid forces inside the grid and direct gravity outside it, with a blend at the boundary.
+Physics runs at a fixed timestep. `Gravity` bins all live mass into leaves of a space-partitioning tree. The leaves store mass and world-space position moments, then reduce into parent nodes. Tree queries build an acceleration grid around the encounter. Stars interpolate inside the grid and use the tree directly outside it, with a blend near the edge. Black holes and halo particles query the tree directly and exclude their own mass.
 
-`Simulation::advance` scales elapsed wall time by the base playback rate and the requested multiplier. It keeps the integration timestep fixed, discards catch-up time beyond its adaptive step budget, and returns the leftover time for visual position prediction.
+Each step kicks velocities from that field, snapshots the swept paths, and bins them in successively wider grids by swept size. The collision pass checks sphere contacts along each path and records the earliest contact per body. A pair resolves once when both participants selected it. Resolution writes survivors and third bodies into the live buffer, then gravity rebuilds from that state for the next step. Reserve slots and slots emptied in earlier steps can hold third bodies. Full capacity uses a mass-conserving two-body outcome. Distant bodies remain in the tree and in collision detection.
+
+`Simulation::advance` scales elapsed wall time by the base playback rate and the requested multiplier. It discards catch-up time beyond its adaptive step budget and returns the leftover time for visual position prediction.
 
 ## Data contracts to keep in sync
 
-- **Particles.** `simulation::Particle` is two `[f32; 4]` values (32 bytes), mirrored by `Particle` in `gravity.wgsl`, `stars.wgsl`, and `sparks.wgsl`. `position_mass.w` is mass. `velocity.w` marks whether the first half kick has happened. The live mass particles source gravity. The visible tracers have zero mass and no physical radius. Spark proximity does not change motion.
-- **Instance order.** `InitialScene::appearance` starts with one color and brightness entry per tracer, in the same order as `InitialScene::stars`. Remaining entries are sky directions and brightness. The renderer appends spark instances after that range. Spark entries store a world position and remaining lifetime in `Sparks::lights`, exposed to the renderer by `Simulation::spark_lights`.
-- **Camera coordinates.** `Camera::view` supplies world-space right, down, and forward vectors. `Projection::new` supplies the viewport and perspective factors used by follow framing and rendering. The shader subtracts camera position from tracers and sparks. Sky directions respond only to camera orientation. Follow fitting trims far-out mass from the camera calculation.
-- **Uniforms and dispatch.** `render::Params` pairs with `stars.wgsl::Params`, `SimulationParams` with `gravity.wgsl::Simulation`, `simulation::sparks::Params` with `sparks.wgsl::Params`, and `render::hud::Hud` with `tonemap.wgsl::Hud`. Keep field order, padding, and binding indices compatible. The compute dispatch divisors in Rust must match the shader workgroup sizes.
-- **GPU readback.** `Renderer` copies the active mass buffer after physics steps, then starts mapping only after submission. `App` consumes a completed, recent sample on a later frame. Keep rendering independent of readback completion.
+- **Bodies and paths.** `simulation::Body` is three four-float vectors (48 bytes). [body.wgsl](src/simulation/body.wgsl) is prepended to the gravity, collision, and star shaders. `position_mass.w` holds mass, with zero for vacant slots. `velocity_radius.w` is positive for stars, negative for black holes, and zero for collisionless halo mass. `Motion` contains the start position, mass, kicked velocity, and signed radius (32 bytes).
+- **Mass tree.** WGSL `Node` and Rust `MassSample` are 32-byte records. A node stores its center and total mass plus its bounding radius. The tree is stored in breadth-first order with eight children per internal node. Camera readback uses one level of the tree and includes black-hole mass.
+- **Instance order.** The renderer draws body slots, then the independent sky sphere, then the transient lights. Each body stores its own color and brightness. Light entries store world position and remaining lifetime. The light buffer has a sparse range for close passes and rotating pages for star–star impacts.
+- **Camera coordinates.** `Camera::view` supplies world-space right, down, and forward vectors. `Projection::new` supplies the viewport and perspective factors used by follow framing and rendering. The shader subtracts camera position from stars and sparks. Sky directions respond only to camera orientation. Follow fitting trims far-out mass from the camera calculation.
+- **Uniforms and dispatch.** `render::Params` pairs with `stars.wgsl::Params`, `simulation::gravity::Params` with `gravity.wgsl::Params`, `simulation::collisions::Params` with `collisions.wgsl::Params`, and `render::hud::Hud` with `tonemap.wgsl::Hud`. Keep field order, padding, and binding indices compatible. The compute dispatch divisors in Rust must match the shader workgroup sizes.
+- **GPU readback.** `Renderer` copies a tree level after physics steps, then starts mapping only after submission. `App` uses the framing from a completed, recent sample on later frames. Keep rendering independent of readback completion.
 
 ## Verification
 
-Run `cargo build --release --locked`. For shader, binding, or camera projection changes, also launch with `cargo run --release --locked` to exercise pipeline creation and draw calls. Check the affected inputs in the fullscreen window. The app logs its adapter at startup. A software Vulkan run exercises the shaders but does not establish hardware performance.
+Run `cargo build --release --locked`. Run `cargo test --release --locked` for collision outcomes and conservation. For shader, binding, or camera projection changes, also launch with `cargo run --release --locked` to exercise pipeline creation and draw calls. Check the affected inputs in the fullscreen window. The app logs its adapter at startup. A software Vulkan run exercises the shaders but does not establish hardware performance.

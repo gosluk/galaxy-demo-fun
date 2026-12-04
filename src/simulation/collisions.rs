@@ -1,0 +1,147 @@
+use wgpu::util::DeviceExt;
+
+use super::{body_shader, WORKGROUP};
+
+const SPARK_STRIDE: u32 = 1024;
+const FLASHES_PER_STEP: u32 = 512;
+const FLASH_PAGES: u32 = 4;
+const INDEX_LIMIT: u32 = 1 << 20;
+
+#[derive(Clone, Copy)]
+pub(super) struct StellarRules {
+    pub reference_mass: f32,
+    pub reference_radius: f32,
+    pub collapse_mass: f32,
+    pub minimum_mass: f32,
+}
+
+impl StellarRules {
+    pub(super) fn new(reference_mass: f32) -> Self {
+        Self {
+            reference_mass,
+            reference_radius: 0.00016,
+            collapse_mass: 14.0 * reference_mass,
+            minimum_mass: 0.13 * reference_mass,
+        }
+    }
+
+    pub(super) fn star_radius(self, mass: f32) -> f32 {
+        self.reference_radius * (mass / self.reference_mass).cbrt()
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    dt: f32,
+    capacity: u32,
+    bucket_mask: u32,
+    spark_stride: u32,
+    probe_count: u32,
+    flashes_per_step: u32,
+    flash_pages: u32,
+    pad: u32,
+    reference_mass: f32,
+    reference_radius: f32,
+    collapse_mass: f32,
+    minimum_mass: f32,
+}
+
+pub(super) struct Collisions {
+    pub lights: wgpu::Buffer,
+    pub light_count: u32,
+    buckets: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    begin: wgpu::ComputePipeline,
+    bin: wgpu::ComputePipeline,
+    find: wgpu::ComputePipeline,
+    resolve: wgpu::ComputePipeline,
+    sparks: wgpu::ComputePipeline,
+    body_groups: u32,
+}
+
+impl Collisions {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        bodies: &wgpu::Buffer,
+        motion: &wgpu::Buffer,
+        capacity: u32,
+        rules: StellarRules,
+        dt: f32,
+    ) -> Self {
+        assert!(capacity < INDEX_LIMIT, "Collision indices are packed into 20 bits");
+        let bucket_count = capacity.next_power_of_two();
+        let probe_count = capacity.div_ceil(SPARK_STRIDE);
+        let light_count = probe_count + FLASHES_PER_STEP * FLASH_PAGES;
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Collision parameters"),
+            contents: bytemuck::bytes_of(&Params {
+                dt, capacity, bucket_mask: bucket_count - 1, spark_stride: SPARK_STRIDE,
+                probe_count, flashes_per_step: FLASHES_PER_STEP, flash_pages: FLASH_PAGES, pad: 0,
+                reference_mass: rules.reference_mass, reference_radius: rules.reference_radius,
+                collapse_mass: rules.collapse_mass, minimum_mass: rules.minimum_mass,
+            }),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let storage = |label, size, extra| device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | extra, mapped_at_creation: false,
+        });
+        let counters = storage("Collision grid and allocation counters", 20, wgpu::BufferUsages::empty());
+        let buckets = storage("Swept collision grid buckets", u64::from(bucket_count) * 4, wgpu::BufferUsages::COPY_DST);
+        let links = storage("Collision grid links", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
+        let choices = storage("First contact chosen by each body", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
+        let vacant = storage("Reusable body slots", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
+        let lights = storage("Proximity sparks and collision flashes", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
+        let buffers = [&params, bodies, motion, &buckets, &links, &choices, &vacant, &counters, &lights];
+        let entries = std::array::from_fn::<_, 9, _>(|index| wgpu::BindGroupLayoutEntry {
+            binding: index as u32,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: if index == 0 { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: index == 2 } },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Collision inputs"), entries: &entries });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Collision buffers"), layout: &layout,
+            entries: &std::array::from_fn::<_, 9, _>(|index| wgpu::BindGroupEntry {
+                binding: index as u32, resource: buffers[index].as_entire_binding(),
+            }),
+        });
+        let module = body_shader(device, "Stellar collisions", include_str!("collisions.wgsl"));
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Collision pipeline layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[],
+        });
+        let pipeline = |entry_point| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry_point), layout: Some(&pipeline_layout), module: &module, entry_point,
+        });
+        Self {
+            lights, light_count, buckets, group, body_groups: capacity.div_ceil(WORKGROUP),
+            begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
+            resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
+        }
+    }
+
+    pub(super) fn step(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.buckets, 0, None);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Sweep, resolve and light contacts"), timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_pipeline(&self.begin);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&self.bin);
+        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.find);
+        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.sparks);
+        pass.dispatch_workgroups(self.light_count.div_ceil(WORKGROUP), 1, 1);
+        pass.set_pipeline(&self.resolve);
+        pass.dispatch_workgroups(self.body_groups, 1, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests;

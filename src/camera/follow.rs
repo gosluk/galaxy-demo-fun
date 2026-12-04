@@ -1,6 +1,6 @@
 use std::sync::mpsc::{self, Receiver};
 
-use crate::simulation::Particle;
+use crate::simulation::MassSample;
 
 const SAMPLE_INTERVAL: f32 = 0.10;
 
@@ -9,30 +9,31 @@ pub struct MassReadback {
     pending: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
     last_request: f32,
     sample_time: f32,
-    sample: Vec<Particle>,
+    framing: Option<Framing>,
 }
 
 impl MassReadback {
-    pub fn new(device: &wgpu::Device, initial: &[Particle]) -> Self {
+    pub fn new(device: &wgpu::Device, size: u64) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Follow camera mass sample"),
-            size: std::mem::size_of_val(initial) as u64,
+            size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         Self {
             buffer, pending: None, last_request: -SAMPLE_INTERVAL,
-            sample_time: 0.0, sample: initial.to_vec(),
+            sample_time: f32::NEG_INFINITY,
+            framing: None,
         }
     }
 
-    pub fn latest(&mut self, device: &wgpu::Device, time: f32) -> Option<&[Particle]> {
+    pub fn latest(&mut self, device: &wgpu::Device, time: f32) -> Option<&Framing> {
         if let Some(pending) = &self.pending {
             device.poll(wgpu::Maintain::Poll);
             match pending.try_recv() {
                 Ok(Ok(())) => {
                     let mapped = self.buffer.slice(..).get_mapped_range();
-                    self.sample.copy_from_slice(bytemuck::cast_slice(&mapped));
+                    self.framing = Framing::from_mass(bytemuck::cast_slice(&mapped));
                     drop(mapped);
                     self.buffer.unmap();
                     self.sample_time = self.last_request;
@@ -42,14 +43,14 @@ impl MassReadback {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        (time - self.sample_time <= 0.35).then_some(&self.sample)
+        self.framing.as_ref().filter(|_| time - self.sample_time <= 0.35)
     }
 
-    pub fn copy_if_due(&self, encoder: &mut wgpu::CommandEncoder, mass: &wgpu::Buffer, time: f32) -> bool {
+    pub fn copy_if_due(&self, time: f32, copy: impl FnOnce(&wgpu::Buffer)) -> bool {
         if self.pending.is_some() || time - self.last_request < SAMPLE_INTERVAL {
             return false;
         }
-        encoder.copy_buffer_to_buffer(mass, 0, &self.buffer, 0, self.buffer.size());
+        copy(&self.buffer);
         true
     }
 
@@ -69,7 +70,7 @@ pub struct Framing {
 }
 
 impl Framing {
-    pub fn from_mass(particles: &[Particle]) -> Option<Self> {
+    pub fn from_mass(particles: &[MassSample]) -> Option<Self> {
         let mass: Vec<_> = particles.iter().map(|p| p.position_mass)
             .filter(|p| p[3] > 0.0 && p.iter().all(|v| v.is_finite()))
             .collect();

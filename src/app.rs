@@ -1,4 +1,4 @@
-use crate::{camera::{Camera, Framing}, render::Renderer, simulation::InitialScene};
+use crate::{camera::Camera, render::Renderer, simulation::InitialScene};
 use std::{error::Error, sync::Arc, time::Instant};
 use winit::{
     dpi::PhysicalSize,
@@ -81,12 +81,13 @@ impl App {
         self.last_frame = now;
         let time = now.duration_since(self.started).as_secs_f32();
         let tracking_mass = self.camera.tracking_mass();
+        let projection = self.renderer.projection();
         let framing = if tracking_mass {
-            self.renderer.follow_mass(time).and_then(Framing::from_mass)
+            self.renderer.follow_framing(time)
         } else {
             None
         };
-        self.camera.update(dt, framing.as_ref(), self.renderer.projection());
+        self.camera.update(dt, framing, projection);
         if let Err(err) = self.renderer.render(
             time,
             self.camera.view(),

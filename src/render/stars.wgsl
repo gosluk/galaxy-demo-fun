@@ -7,15 +7,13 @@ struct Params {
     clip_per_unit: vec2<f32>,
     prediction: f32,
     sprite_scale: f32,
-    star_count: u32,
-}
-struct Particle {
-    position_mass: vec4<f32>,
-    velocity: vec4<f32>,
+    body_count: u32,
+    sky_count: u32,
+    inverse_reference_radius: f32,
 }
 @group(0) @binding(0) var<uniform> p: Params;
-@group(0) @binding(1) var<storage, read> appearance: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> particles: array<Particle>;
+@group(0) @binding(1) var<storage, read> sky: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> bodies: array<Body>;
 @group(0) @binding(3) var<storage, read> lights: array<vec4<f32>>;
 
 struct VertexOut {
@@ -34,29 +32,32 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         vec2(-1., -1.), vec2(1., -1.), vec2(-1., 1.),
         vec2(-1., 1.), vec2(1., -1.), vec2(1., 1.),
     );
-    let appearance_count = arrayLength(&appearance);
-    let background = instance >= p.star_count && instance < appearance_count;
+    let first_light = p.body_count + p.sky_count;
+    let background = instance >= p.body_count && instance < first_light;
     var scene: vec3<f32>;
     var color: vec3<f32>;
     var size: f32;
-    if instance >= appearance_count {
-        let light = lights[instance - appearance_count];
+    if instance >= first_light {
+        let light = lights[instance - first_light];
         if light.w <= 0.0 { return hidden(); }
         scene = light.xyz - p.camera.xyz;
         color = vec3(2.2, 1.7, 1.05) * min(1.0, light.w * 12.0);
         size = 2.2 * p.sprite_scale;
     } else if background {
-        let style = appearance[instance];
+        let style = sky[instance - p.body_count];
         // Background stars represent directions at infinity.
         scene = style.xyz;
         color = vec3(0.47, 0.59, 0.86) * style.w;
         size = 1.5;
     } else {
-        let style = appearance[instance];
-        let particle = particles[instance];
-        scene = particle.position_mass.xyz + particle.velocity.xyz * p.prediction - p.camera.xyz;
+        let body = bodies[instance];
+        // A glowing object needs positive mass and a positive stellar radius.
+        if body.position_mass.w <= 0.0 || body.velocity_radius.w <= 0.0 { return hidden(); }
+        scene = body.position_mass.xyz + body.velocity_radius.xyz * p.prediction - p.camera.xyz;
+        let style = body.appearance;
+        let visual_scale = clamp(sqrt(body.velocity_radius.w * p.inverse_reference_radius), 0.75, 1.4);
         color = style.xyz * style.w;
-        size = select(1.5, 2.4, style.w > 0.45) * p.sprite_scale;
+        size = select(1.5, 2.4, style.w > 0.45) * p.sprite_scale * visual_scale;
     }
 
     let camera_xy = vec2(dot(scene, p.right.xyz), dot(scene, p.down.xyz));
