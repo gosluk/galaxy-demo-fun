@@ -4,7 +4,8 @@ use super::{body_shader, Body, WORKGROUP};
 
 const SPARK_STRIDE: u32 = 1024;
 const FLASHES_PER_STEP: u32 = 512;
-const FLASH_PAGES: u32 = 4;
+// Keep each page alive for the full 0.22 s impact effect at 30 physics steps/s.
+const FLASH_PAGES: u32 = 8;
 const INDEX_LIMIT: u32 = 1 << 20;
 const STATS_OFFSET: u64 = 20;
 
@@ -73,6 +74,7 @@ struct Params {
 pub(super) struct Collisions {
     pub lights: wgpu::Buffer,
     pub light_count: u32,
+    pub probe_count: u32,
     counters: wgpu::Buffer,
     buckets: wgpu::Buffer,
     group: wgpu::BindGroup,
@@ -152,7 +154,7 @@ impl Collisions {
             label: Some(entry_point), layout: Some(&pipeline_layout), module: &module, entry_point,
         });
         Self {
-            lights, light_count, counters, buckets, group, body_groups: capacity.div_ceil(WORKGROUP),
+            lights, light_count, probe_count, counters, buckets, group, body_groups: capacity.div_ceil(WORKGROUP),
             begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
             resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
         }

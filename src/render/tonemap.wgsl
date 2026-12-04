@@ -1,5 +1,7 @@
 @group(0) @binding(0) var light: texture_2d<f32>;
 @group(0) @binding(1) var hud_mask: texture_2d<f32>;
+@group(0) @binding(2) var bloom: texture_2d<f32>;
+@group(0) @binding(3) var bloom_filter: sampler;
 
 fn overlay(pixel: vec2<i32>, scene: vec3<f32>) -> vec3<f32> {
     let margin = 12;
@@ -10,7 +12,7 @@ fn overlay(pixel: vec2<i32>, scene: vec3<f32>) -> vec3<f32> {
 
     let mask = textureLoad(hud_mask, local, 0).rg;
     let background = scene * (1.0 - 0.76 * mask.g);
-    return mix(background, vec3(0.72, 0.89, 1.0), mask.r);
+    return mix(background, vec3(0.48, 0.77, 1.0), mask.r);
 }
 
 struct Out { @builtin(position) position: vec4<f32> };
@@ -19,11 +21,14 @@ struct Out { @builtin(position) position: vec4<f32> };
     var out: Out; out.position = vec4(p[i], 0., 1.); return out;
 }
 @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let v = textureLoad(light, vec2<i32>(pos.xy), 0).rgb + vec3(0.002, 0.003, 0.012);
-    let lum = dot(v, vec3(0.2126, 0.7152, 0.0722));
-    let mapped = v * (0.8 / (1.0 + lum * 0.8));
-    let srgb = overlay(vec2<i32>(pos.xy), clamp(0.55*sqrt(mapped) + 0.45*mapped, vec3(0.), vec3(1.)));
-    // The output surface is sRGB, so convert our display values to linear first.
-    let linear = select(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), srgb > vec3(0.04045));
-    return vec4(linear, 1.0);
+    let pixel = vec2<i32>(pos.xy);
+    let uv = pos.xy / vec2<f32>(textureDimensions(light));
+    let glow = textureSampleLevel(bloom, bloom_filter, uv, 0.0).rgb;
+    let scene = textureLoad(light, pixel, 0).rgb;
+    let exposed = 1.25 * (scene + 0.26 * glow) + vec3(0.0008, 0.0011, 0.0025);
+    // Compress channels together to preserve color in bright cores and flashes.
+    let peak = max(exposed.r, max(exposed.g, exposed.b));
+    let mapped = exposed / (1.0 + peak);
+    // The sRGB surface converts the composited linear values on store.
+    return vec4(overlay(pixel, mapped), 1.0);
 }

@@ -61,7 +61,8 @@ const BASE_CELL = 0.008;
 const FLYBY_RANGE = 2.5;
 const FLYBY_STRENGTH = 0.12;
 const NEAR_RADIUS = 0.0065;
-const FLASH_TIME = 0.085;
+const SPARK_TIME = 0.085;
+const IMPACT_TIME = 0.22;
 const THIRD_STAR_CHANCE = 0.25;
 
 var<workgroup> group_tiers: atomic<u32>;
@@ -249,7 +250,7 @@ fn flash(position: vec3<f32>) {
     if slot < p.flashes_per_step {
         let page = counters.step_index % p.flash_pages;
         let offset = p.probe_count + page * p.flashes_per_step;
-        lights[offset + slot] = vec4(position, FLASH_TIME);
+        lights[offset + slot] = vec4(position, 1.0);
     }
 }
 
@@ -504,7 +505,7 @@ fn near_miss(probe: Motion, probe_index: u32) -> vec4<f32> {
                         if time <= 1.0 && candidate_time(probe, path) > 1.0 {
                             let position = 0.5 * (probe.start_mass.xyz + path.start_mass.xyz);
                             let drift = (probe.velocity_radius.xyz + path.velocity_radius.xyz) * (0.5 * time * p.dt);
-                            return vec4(position + drift, FLASH_TIME);
+                            return vec4(position + drift, 1.0);
                         }
                     }
                 }
@@ -519,9 +520,11 @@ fn update_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
     if index >= arrayLength(&lights) { return; }
     let light = lights[index];
-    let remaining = max(0.0, light.w - p.dt);
-    lights[index] = vec4(light.xyz, remaining);
-    if remaining > 0.0 || index >= p.probe_count { return; }
+    let probe_slot = index < p.probe_count;
+    let duration = select(IMPACT_TIME, SPARK_TIME, probe_slot);
+    let life = max(0.0, light.w - p.dt / duration);
+    lights[index] = vec4(light.xyz, life);
+    if life > 0.0 || !probe_slot { return; }
 
     let probe_index = index * p.spark_stride;
     let probe = paths[probe_index];

@@ -1,4 +1,5 @@
 mod hud;
+mod post;
 mod telemetry;
 
 use crate::{
@@ -6,6 +7,7 @@ use crate::{
     simulation::{body_shader, CollisionStats, InitialScene, Simulation},
 };
 use hud::{Hud, LimitCaption};
+use post::{PostProcess, HDR_FORMAT};
 use std::{error::Error, sync::Arc};
 use telemetry::Telemetry;
 use wgpu::util::DeviceExt;
@@ -25,7 +27,8 @@ struct Params {
     body_count: u32,
     sky_count: u32,
     inverse_reference_radius: f32,
-    pad: [f32; 3],
+    probe_count: u32,
+    pad: [f32; 2],
 }
 
 pub struct Renderer {
@@ -38,11 +41,9 @@ pub struct Renderer {
     follow: MassReadback,
     sky_count: u32,
     inverse_reference_radius: f32,
-    tone_pipeline: wgpu::RenderPipeline,
+    probe_count: u32,
     stars_group: wgpu::BindGroup,
-    tone_layout: wgpu::BindGroupLayout,
-    tone_group: wgpu::BindGroup,
-    light: wgpu::TextureView,
+    post: PostProcess,
     params: wgpu::Buffer,
     hud: Hud,
     telemetry: Telemetry,
@@ -99,59 +100,37 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None },
             ],
         });
-        let (spark_lights, spark_count) = simulation.spark_lights();
+        let (lights, light_count, probe_count) = simulation.transient_lights();
         let stars_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &stars_layout, entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: star_buffer.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: simulation.bodies.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: spark_lights.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: lights.as_entire_binding() },
         ] });
         let hud = Hud::new(&device);
-        let tone_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Tone mapping input"), entries: &[
-            wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
-            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
-        ] });
         let shader = body_shader(&device, "Stars", include_str!("stars.wgsl"));
-        let tone_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("Tone mapping"), source: wgpu::ShaderSource::Wgsl(include_str!("tonemap.wgsl").into()) });
-        let star_pipeline = Self::pipeline(&device, &shader, &stars_layout, wgpu::TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::REPLACE }));
-        let tone_pipeline = Self::pipeline(&device, &tone_shader, &tone_layout, format, None);
-        let (light, tone_group) = Self::light_target(&device, &config, &tone_layout, &hud.view);
-        let count = simulation.capacity + sky_count + spark_count;
+        let additive = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+        let star_pipeline = pipeline(&device, &shader, &stars_layout, HDR_FORMAT, Some(additive), "fs");
+        let post = PostProcess::new(&device, &config, &hud.view);
+        let count = simulation.capacity + sky_count + light_count;
         Ok(Self {
             surface, device, queue, config, star_pipeline, simulation, follow, sky_count, inverse_reference_radius,
-            tone_pipeline, stars_group, tone_layout, tone_group, light, params, hud, telemetry,
+            probe_count, stars_group, post, params, hud, telemetry,
             count, limit_caption: LimitCaption::default(),
         })
-    }
-    fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[layout], push_constant_ranges: &[] });
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None, layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: shader, entry_point: "vs", buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: shader, entry_point: "fs", targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })] }),
-            primitive: wgpu::PrimitiveState::default(), depth_stencil: None, multisample: wgpu::MultisampleState::default(), multiview: None,
-        })
-    }
-    fn light_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, layout: &wgpu::BindGroupLayout, hud: &wgpu::TextureView) -> (wgpu::TextureView, wgpu::BindGroup) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("HDR starlight"), size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
-            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None, layout, entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(hud) },
-            ],
-        });
-        (view, group)
     }
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         if size.width == 0 || size.height == 0 { return; }
         self.config.width = size.width; self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
-        (self.light, self.tone_group) = Self::light_target(&self.device, &self.config, &self.tone_layout, &self.hud.view);
+        self.post.resize(&self.device, &self.config, &self.hud.view);
     }
 
     pub fn projection(&self) -> Projection {
@@ -227,7 +206,8 @@ impl Renderer {
             body_count: self.simulation.capacity,
             sky_count: self.sky_count,
             inverse_reference_radius: self.inverse_reference_radius,
-            pad: [0.0; 3],
+            probe_count: self.probe_count,
+            pad: [0.0; 2],
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         self.hud.update(
@@ -235,16 +215,36 @@ impl Renderer {
             stats, recent_collisions,
         );
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.light, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: self.post.scene(), resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
             pass.set_pipeline(&self.star_pipeline); pass.set_bind_group(0, &self.stars_group, &[]); pass.draw(0..6, 0..self.count);
         }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Tone mapping"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
-            pass.set_pipeline(&self.tone_pipeline); pass.set_bind_group(0, &self.tone_group, &[]); pass.draw(0..3, 0..1);
-        }
+        self.post.render(&mut encoder, &view);
         self.queue.submit(Some(encoder.finish()));
         window.pre_present_notify();
         output.present();
         Ok(())
     }
+}
+
+fn pipeline(
+    device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, fragment_entry: &str,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None, bind_group_layouts: &[layout], push_constant_ranges: &[],
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(fragment_entry),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState { module: shader, entry_point: "vs", buffers: &[] },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: fragment_entry,
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+    })
 }

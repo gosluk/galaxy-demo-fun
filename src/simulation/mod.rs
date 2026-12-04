@@ -81,8 +81,8 @@ impl Simulation {
         Self { bodies, capacity, gravity, collisions }
     }
 
-    pub fn spark_lights(&self) -> (&wgpu::Buffer, u32) {
-        (&self.collisions.lights, self.collisions.light_count)
+    pub fn transient_lights(&self) -> (&wgpu::Buffer, u32, u32) {
+        (&self.collisions.lights, self.collisions.light_count, self.collisions.probe_count)
     }
 
     pub fn camera_mass_size(&self) -> u64 {

@@ -4,6 +4,8 @@ use std::f32::consts::TAU;
 
 use super::{collisions::StellarRules, Body, SOFTENING};
 
+const STAR_COUNT: usize = 636_000;
+
 pub struct InitialScene {
     pub bodies: Vec<Body>,
     pub sky: Vec<[f32; 4]>,
@@ -42,11 +44,14 @@ impl InitialScene {
             center: scaled(separation, 0.65),
             velocity: scaled(relative_velocity, 0.65),
         };
-        let primary_stars = 520_000;
-        let secondary_stars = 116_000;
-        let reference_mass = 0.2 * (primary.mass + secondary.mass) / (primary_stars + secondary_stars) as f32;
+        // Both discs use the same stellar mass fraction, so allocating slots by
+        // galaxy mass gives them the same mean stellar mass and radius distribution.
+        let total_mass = primary.mass + secondary.mass;
+        let secondary_stars = (STAR_COUNT as f32 * (secondary.mass / total_mass)).round() as usize;
+        let primary_stars = STAR_COUNT - secondary_stars;
+        let reference_mass = 0.2 * total_mass / STAR_COUNT as f32;
         let mut scene = Self {
-            bodies: Vec::with_capacity(primary_stars + secondary_stars + 896),
+            bodies: Vec::with_capacity(STAR_COUNT + 896),
             sky: Vec::new(),
             stellar_rules: StellarRules::new(reference_mass),
         };
