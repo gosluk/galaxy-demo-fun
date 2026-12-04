@@ -45,9 +45,8 @@ impl Telemetry {
         }
     }
 
-    pub fn latest(&mut self, device: &wgpu::Device) -> (CollisionStats, u32) {
+    pub fn latest(&mut self) -> (CollisionStats, u32) {
         if let Some(pending) = &self.pending {
-            device.poll(wgpu::Maintain::Poll);
             match pending.try_recv() {
                 Ok(Ok(())) => {
                     let data = self.buffer.slice(..).get_mapped_range();

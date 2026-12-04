@@ -27,9 +27,8 @@ impl MassReadback {
         }
     }
 
-    pub fn latest(&mut self, device: &wgpu::Device, time: f32) -> Option<&Framing> {
+    pub fn latest(&mut self, time: f32) -> Option<&Framing> {
         if let Some(pending) = &self.pending {
-            device.poll(wgpu::Maintain::Poll);
             match pending.try_recv() {
                 Ok(Ok(())) => {
                     let mapped = self.buffer.slice(..).get_mapped_range();

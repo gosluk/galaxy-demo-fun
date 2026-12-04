@@ -75,7 +75,7 @@ impl Renderer {
         };
         surface.configure(&device, &config);
         let initial_stats = CollisionStats::initial(&scene.bodies);
-        let simulation = Simulation::new(&device, scene, initial_stats);
+        let simulation = Simulation::new(&device, &queue, scene, initial_stats);
         let telemetry = Telemetry::new(&device, initial_stats);
         let follow = MassReadback::new(&device, simulation.camera_mass_size());
         let sky_count = scene.sky.len() as u32;
@@ -159,32 +159,62 @@ impl Renderer {
     }
 
     pub fn follow_framing(&mut self, time: f32) -> Option<&Framing> {
-        self.follow.latest(&self.device, time)
+        self.follow.latest(time)
     }
 
-    pub fn render(
-        &mut self, time: f32, camera: View,
-        multiplier: f32, tracking_mass: bool, following: bool,
-    ) -> Result<(), Box<dyn Error>> {
-        let output = match self.surface.get_current_texture() {
-            Ok(output) => output,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => { self.surface.configure(&self.device, &self.config); return Ok(()); }
-            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let (prediction, limited) = self.simulation.advance(&mut encoder, time, multiplier);
-        let (stats, recent_collisions) = self.telemetry.latest(&self.device);
+    pub fn gpu_idle(&self) -> bool {
+        self.device.poll(wgpu::Maintain::Poll).is_queue_empty()
+    }
+
+    pub fn update_limit(&mut self, time: f32, limited: bool) {
+        self.limit_caption.update(time, limited);
+    }
+
+    pub fn step(&mut self, time: f32, tracking_mass: bool) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Fixed physics step"),
+        });
+        self.simulation.step(&mut encoder);
+        self.telemetry.latest();
         let stats_requested = if let Some(target) = self.telemetry.target_if_due(time) {
             self.simulation.copy_collision_stats(&mut encoder, target);
             true
         } else {
             false
         };
+        if tracking_mass {
+            self.follow.latest(time);
+        }
         let sample_requested = tracking_mass && self.follow.copy_if_due(time, |target| {
             self.simulation.copy_camera_mass(&mut encoder, target);
         });
+        self.queue.submit([encoder.finish()]);
+        if sample_requested {
+            self.follow.map(time);
+        }
+        if stats_requested {
+            self.telemetry.map(time);
+        }
+    }
+
+    pub fn render(
+        &mut self, window: &Window, camera: View,
+        prediction: f32, multiplier: f32, following: bool,
+    ) -> Result<(), wgpu::SurfaceError> {
+        let output = match self.surface.get_current_texture() {
+            Ok(output) => output,
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(());
+            }
+            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Display frame"),
+        });
+        let (stats, recent_collisions) = self.telemetry.latest();
         let projection = self.projection();
         let pad_vec = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
         let [right, down, forward] = camera.axes.map(pad_vec);
@@ -200,9 +230,8 @@ impl Renderer {
             pad: [0.0; 3],
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        let show_limit = self.limit_caption.update(time, limited);
         self.hud.update(
-            &self.queue, [self.config.width, self.config.height], multiplier, show_limit, following,
+            &self.queue, [self.config.width, self.config.height], multiplier, self.limit_caption.visible(), following,
             stats, recent_collisions,
         );
         {
@@ -214,12 +243,7 @@ impl Renderer {
             pass.set_pipeline(&self.tone_pipeline); pass.set_bind_group(0, &self.tone_group, &[]); pass.draw(0..3, 0..1);
         }
         self.queue.submit(Some(encoder.finish()));
-        if sample_requested {
-            self.follow.map(time);
-        }
-        if stats_requested {
-            self.telemetry.map(time);
-        }
+        window.pre_present_notify();
         output.present();
         Ok(())
     }

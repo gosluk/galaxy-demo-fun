@@ -10,7 +10,7 @@ Start here to find where a change belongs. [README.md](README.md) describes how 
 | Manual camera movement, orbit, or field of view | [camera module](src/camera/mod.rs), `Camera`, `View`, and `Projection` | [follow.rs](src/camera/follow.rs) uses the same projection for framing. [render module](src/render/mod.rs) sends it to [stars.wgsl](src/render/stars.wgsl). |
 | Follow target, outliers, or automatic framing | [follow.rs](src/camera/follow.rs), `Framing::from_mass`, `distance`, and `position` | `Camera::update` in [camera module](src/camera/mod.rs) applies easing. `MassReadback` derives framing once per completed asynchronous copy. |
 | Number, shape, or colors of galaxies or stars | [galaxy.rs](src/simulation/galaxy.rs), `InitialScene::new`, `Progenitor::disc_particle`, and `halo_particle` | Starting star masses and colors are seeded here. [stars.wgsl](src/render/stars.wgsl) scales the glow separately from the collision radius. |
-| Simulation speed, integration, or gravity performance | [simulation module](src/simulation/mod.rs), `Simulation::advance`, and [gravity.rs](src/simulation/gravity.rs) | [gravity.wgsl](src/simulation/gravity.wgsl) builds and samples the mass tree. [app.rs](src/app.rs) owns the requested speed range. `LIMIT` reflects the step budget. |
+| Simulation speed, skipped frames, or gravity performance | [app.rs](src/app.rs), `App::tick`, [frame_pacing.rs](src/app/frame_pacing.rs), and [playback.rs](src/simulation/playback.rs) | [render module](src/render/mod.rs) submits each `Simulation::step` separately from draws. [gravity.wgsl](src/simulation/gravity.wgsl) builds and samples the mass tree. `LIMIT` reflects playback credit lost when the GPU falls behind. |
 | Stellar radii, collapse, mass transfer, and collision outcomes | [collisions.rs](src/simulation/collisions.rs), `StellarRules`, and [collisions.wgsl](src/simulation/collisions.wgsl), `resolve_pair` | `StellarRules` sets the collapse mass and starting capture radius. `THIRD_STAR_CHANCE` controls the third-star roll for fast direct hits and uses the pair's slots and physics step as its seed. [collisions/tests.rs](src/simulation/collisions/tests.rs) runs headless GPU regression checks. |
 | Spark density, trigger distance, lifetime, or brightness | [collisions.rs](src/simulation/collisions.rs) sets the sample rate. [collisions.wgsl](src/simulation/collisions.wgsl) detects near passes and emits and ages impact flashes. | [stars.wgsl](src/render/stars.wgsl) draws lights and skips black holes. |
 | GPU initialization, window surface, or render pass order | [render module](src/render/mod.rs), `Renderer::new`, `resize`, and `render` | Modifying a shader binding also requires checking the host layout and bind group. |
@@ -18,25 +18,23 @@ Start here to find where a change belongs. [README.md](README.md) describes how 
 
 ## Startup and frame flow
 
-[main.rs](src/main.rs) calls `app::run`. The app parses launch options, creates the winit window, seeds `InitialScene`, and passes it to `Renderer::new`. The initial galaxies are sampling recipes. After upload, their stars and halo particles evolve in shared world coordinates without galaxy membership or a scripted path.
+[main.rs](src/main.rs) calls `app::run`. The app parses launch options, creates a resizable 960 × 640 winit window, seeds `InitialScene`, and passes it to `Renderer::new`. The initial galaxies are sampling recipes. After upload, their stars and halo particles evolve in shared world coordinates without galaxy membership or a scripted path.
 
 ```mermaid
 flowchart TD
-    A["App::draw<br/>Time and input state"] --> B["Camera::update<br/>Uses latest completed mass sample when tracking"]
-    B --> C["Renderer::render<br/>Acquire surface frame"]
-    C --> D["Simulation::advance<br/>Zero or more fixed physics steps"]
-    D --> E["Copy HUD counters and follow mass when their samples are due"]
-    E --> F["Draw stars, sky and sparks into HDR texture"]
-    F --> G["Tone map, draw HUD and submit"]
-    G --> H["Start asynchronous mapping for requested copies<br/>Present surface frame"]
-    H -. "Later frames consume completed samples" .-> B
+    A["App::tick<br/>Accrue playback time and poll GPU"] --> B{"GPU idle and draw due?"}
+    B -- "Request redraw" --> C["App::draw<br/>Update camera, render and present"]
+    B -- "GPU idle and step ready" --> D["Renderer::step<br/>Run one fixed physics step"]
+    D --> E["Copy due HUD counts and follow mass, submit, then map asynchronously"]
+    E -. "Later frames consume completed samples" .-> C
+    B -- "GPU busy or neither due" --> F["Wait for a deadline or window event"]
 ```
 
 Physics runs at a fixed timestep. `Gravity` bins all live mass into leaves of a space-partitioning tree. The leaves store mass and world-space position moments, then reduce into parent nodes. Tree queries build an acceleration grid around the encounter. Stars interpolate inside the grid and use the tree directly outside it, with a blend near the edge. Black holes and halo particles query the tree directly and exclude their own mass.
 
 Each step kicks velocities from that field, snapshots the swept paths, and bins them in successively wider grids by swept size. The collision pass checks sphere contacts along each path and records the earliest contact per body. A pair resolves once when both participants selected it. Resolution writes survivors and third bodies into the live buffer and applies their population changes to the HUD counters, then gravity rebuilds from that state for the next step. Fast direct hits can produce a third body when the roll passes, both stars can spare enough mass, and a reserve or previously vacated slot is free. Other fast star collisions use mass exchange. Distant bodies remain in the tree and in collision detection.
 
-`Simulation::advance` scales elapsed wall time by the base playback rate and the requested multiplier. It discards catch-up time beyond its adaptive step budget and returns the leftover time for visual position prediction.
+`Playback` scales elapsed wall time by the base playback rate and requested multiplier. It retains up to two steps of credit and caps visual prediction at one step. The event loop keeps at most one GPU submission in flight. `FramePacing` spaces out draws at higher speeds and lets ready steps take priority between draws. Skipping a draw leaves the physics timestep and collision resolution intact. If the compositor defers a redraw request, ready physics steps resume after a short grace period.
 
 ## Data contracts to keep in sync
 
@@ -50,4 +48,4 @@ Each step kicks velocities from that field, snapshots the swept paths, and bins 
 
 ## Verification
 
-Run `cargo build --release --locked`. Run `cargo test --release --locked` for collision outcomes and conservation. For shader, binding, or camera projection changes, also launch with `cargo run --release --locked` to exercise pipeline creation and draw calls. Check the affected inputs in the fullscreen window. The app logs its adapter at startup. A software Vulkan run exercises the shaders but does not establish hardware performance.
+Run `cargo build --release --locked`. Run `cargo test --release --locked` for collision outcomes and conservation. For shader, binding, or camera projection changes, also launch with `cargo run --release --locked` to exercise pipeline creation and draw calls. Check the affected inputs in the window. The app logs its adapter at startup. A software Vulkan run exercises the shaders but does not establish hardware performance.

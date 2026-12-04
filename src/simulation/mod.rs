@@ -1,6 +1,7 @@
 mod collisions;
 mod galaxy;
 mod gravity;
+mod playback;
 
 use collisions::Collisions;
 use gravity::Gravity;
@@ -8,10 +9,9 @@ use wgpu::util::DeviceExt;
 
 pub use galaxy::InitialScene;
 pub use collisions::CollisionStats;
+pub use playback::Playback;
 
 const DT: f64 = 1.0 / 30.0;
-const PLAYBACK_RATE: f64 = 0.48;
-const MAX_STEP_BUDGET: u32 = 512;
 const WORKGROUP: u32 = 128;
 const SOFTENING: f32 = 0.22;
 const SPARE_BODIES: usize = 32_768;
@@ -49,13 +49,12 @@ pub struct Simulation {
     pub capacity: u32,
     gravity: Gravity,
     collisions: Collisions,
-    last_time: Option<f32>,
-    remainder: f64,
-    step_budget: u32,
 }
 
 impl Simulation {
-    pub fn new(device: &wgpu::Device, scene: &InitialScene, initial_stats: CollisionStats) -> Self {
+    pub fn new(
+        device: &wgpu::Device, queue: &wgpu::Queue, scene: &InitialScene, initial_stats: CollisionStats,
+    ) -> Self {
         let mut initial = scene.bodies.clone();
         initial.resize(initial.len() + SPARE_BODIES, bytemuck::Zeroable::zeroed());
         let capacity = initial.len() as u32;
@@ -72,7 +71,12 @@ impl Simulation {
         let collisions = Collisions::new(
             device, &bodies, &motion, capacity, initial_stats, scene.stellar_rules, DT as f32,
         );
-        Self { bodies, capacity, gravity, collisions, last_time: None, remainder: 0.0, step_budget: 2 }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Initialize gravity"),
+        });
+        gravity.rebuild(&mut encoder);
+        queue.submit([encoder.finish()]);
+        Self { bodies, capacity, gravity, collisions }
     }
 
     pub fn spark_lights(&self) -> (&wgpu::Buffer, u32) {
@@ -91,28 +95,10 @@ impl Simulation {
         self.collisions.copy_stats(encoder, target);
     }
 
-    pub fn advance(&mut self, encoder: &mut wgpu::CommandEncoder, time: f32, multiplier: f32) -> (f32, bool) {
-        if self.last_time.is_none() {
-            self.gravity.rebuild(encoder);
-        }
-        let elapsed = self.last_time.replace(time).map_or(0.0, |previous| (time - previous).max(0.0));
-        let requested = f64::from(elapsed) * PLAYBACK_RATE * f64::from(multiplier);
-        if elapsed > 0.040 {
-            self.step_budget = (self.step_budget * 3 / 4).max(2);
-        } else if elapsed < 0.024 && requested > f64::from(self.step_budget) * DT {
-            self.step_budget = (self.step_budget + 1).min(MAX_STEP_BUDGET);
-        }
-        // Keep the physics step fixed when the adapter cannot catch up.
-        let budget = f64::from(self.step_budget) * DT;
-        let limited = requested > budget;
-        self.remainder += requested.min(budget);
-        while self.remainder >= DT {
-            self.gravity.drift(encoder);
-            self.collisions.step(encoder);
-            self.gravity.rebuild(encoder);
-            self.remainder -= DT;
-        }
-        (self.remainder as f32, limited)
+    pub fn step(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.gravity.drift(encoder);
+        self.collisions.step(encoder);
+        self.gravity.rebuild(encoder);
     }
 }
 

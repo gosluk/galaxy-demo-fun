@@ -1,14 +1,19 @@
-use crate::{camera::Camera, render::Renderer, simulation::InitialScene};
-use std::{error::Error, sync::Arc, time::Instant};
+mod frame_pacing;
+
+use crate::{camera::Camera, render::Renderer, simulation::{InitialScene, Playback}};
+use frame_pacing::FramePacing;
+use std::{error::Error, sync::Arc, time::{Duration, Instant}};
 use winit::{
     dpi::PhysicalSize,
     event::{ElementState, Event, MouseButton, WindowEvent},
-    event_loop::{EventLoop, EventLoopWindowTarget},
+    event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget},
     keyboard::{Key, KeyCode, PhysicalKey},
-    window::{Fullscreen, Window, WindowBuilder},
+    window::{Window, WindowBuilder},
 };
 
 const MAX_TIME_MULTIPLIER: f32 = (1_u32 << 16) as f32;
+const GPU_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const REDRAW_GRACE: Duration = Duration::from_millis(4);
 
 struct App {
     window: Arc<Window>,
@@ -16,7 +21,13 @@ struct App {
     camera: Camera,
     started: Instant,
     last_frame: Instant,
+    last_tick: Instant,
     time_multiplier: f32,
+    playback: Playback,
+    pacing: FramePacing,
+    redraw_requested: Option<Instant>,
+    drawable: bool,
+    occluded: bool,
 }
 
 impl App {
@@ -24,12 +35,18 @@ impl App {
         let window = Arc::new(WindowBuilder::new()
             .with_title("GALAXY // GPU — drag to look, ESC to exit")
             .with_inner_size(PhysicalSize::new(960, 640))
-            .with_fullscreen(Some(Fullscreen::Borderless(None)))
             .build(event_loop)?);
         let scene = InitialScene::new(impact);
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene))?;
+        let refresh_hz = window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz())
+            .filter(|&rate| rate > 0).map_or(60.0, |rate| f64::from(rate) / 1000.0);
         let now = Instant::now();
-        Ok(Self { window, renderer, camera: Camera::new(), started: now, last_frame: now, time_multiplier: 1.0 })
+        Ok(Self {
+            window, renderer, camera: Camera::new(), started: now, last_frame: now, last_tick: now,
+            time_multiplier: 1.0, playback: Playback::default(),
+            pacing: FramePacing::new(Duration::from_secs_f64(refresh_hz.recip())),
+            redraw_requested: None, drawable: true, occluded: false,
+        })
     }
 
     fn handle_key(&mut self, event: winit::event::KeyEvent) {
@@ -50,10 +67,17 @@ impl App {
             self.camera.toggle_follow();
             return;
         }
-        if character == "+" || event.physical_key == PhysicalKey::Code(KeyCode::NumpadAdd) {
-            self.time_multiplier = (self.time_multiplier * 2.0).min(MAX_TIME_MULTIPLIER);
+        let new_multiplier = if character == "+" || event.physical_key == PhysicalKey::Code(KeyCode::NumpadAdd) {
+            (self.time_multiplier * 2.0).min(MAX_TIME_MULTIPLIER)
         } else if character == "-" || event.physical_key == PhysicalKey::Code(KeyCode::NumpadSubtract) {
-            self.time_multiplier = (self.time_multiplier * 0.5).max(1.0);
+            (self.time_multiplier * 0.5).max(1.0)
+        } else {
+            self.time_multiplier
+        };
+        if new_multiplier != self.time_multiplier {
+            self.accrue_playback(Instant::now());
+            self.time_multiplier = new_multiplier;
+            self.pacing.redraw();
         }
     }
 
@@ -64,7 +88,17 @@ impl App {
                 if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => target.exit(),
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event),
             WindowEvent::MouseWheel { delta, .. } => self.camera.scroll(delta),
-            WindowEvent::Resized(size) => self.renderer.resize(size),
+            WindowEvent::Resized(size) => {
+                self.drawable = size.width != 0 && size.height != 0;
+                self.redraw_requested = None;
+                self.renderer.resize(size);
+                self.pacing.redraw();
+            },
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                self.redraw_requested = None;
+                self.pacing.redraw();
+            },
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => self.camera.set_dragging(state == ElementState::Pressed),
             WindowEvent::CursorMoved { position, .. } => self.camera.move_pointer(position),
             WindowEvent::Focused(false) => {
@@ -75,10 +109,65 @@ impl App {
         }
     }
 
-    fn draw(&mut self, target: &EventLoopWindowTarget<()>) {
+    fn accrue_playback(&mut self, now: Instant) {
+        let limited = self.playback.accrue(now - self.last_tick, self.time_multiplier);
+        self.last_tick = now;
+        self.renderer.update_limit((now - self.started).as_secs_f32(), limited);
+    }
+
+    fn tick(&mut self, target: &EventLoopWindowTarget<()>) {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
+        self.accrue_playback(now);
+        if !self.renderer.gpu_idle() {
+            target.set_control_flow(ControlFlow::WaitUntil(now + GPU_POLL_INTERVAL));
+            return;
+        }
+
+        let can_draw = self.drawable && !self.occluded;
+        let step_ready = self.playback.step_ready();
+        if can_draw && self.pacing.draw_due(now, self.time_multiplier, step_ready) {
+            let requested = *self.redraw_requested.get_or_insert_with(|| {
+                self.window.request_redraw();
+                now
+            });
+            // Give the redraw event a chance to arrive. If the compositor
+            // defers it, keep stepping instead of waiting for a surface frame.
+            if now - requested < REDRAW_GRACE {
+                target.set_control_flow(ControlFlow::WaitUntil(requested + REDRAW_GRACE));
+                return;
+            }
+        }
+
+        if step_ready {
+            self.renderer.step((now - self.started).as_secs_f32(), self.camera.tracking_mass());
+            self.playback.take_step();
+            self.pacing.stepped();
+            target.set_control_flow(ControlFlow::WaitUntil(now + GPU_POLL_INTERVAL));
+            return;
+        }
+
+        let mut wake = now + self.playback.until_step(self.time_multiplier);
+        if can_draw {
+            let next_draw = self.pacing.next_draw(now, self.time_multiplier);
+            if next_draw > now {
+                wake = wake.min(next_draw);
+            }
+        }
+        target.set_control_flow(ControlFlow::WaitUntil(wake));
+    }
+
+    fn draw(&mut self, target: &EventLoopWindowTarget<()>) {
+        self.redraw_requested = None;
+        let now = Instant::now();
+        if !self.drawable || self.occluded
+            || !self.pacing.draw_due(now, self.time_multiplier, self.playback.step_ready())
+            || !self.renderer.gpu_idle()
+        {
+            return;
+        }
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
+        self.pacing.drew(now);
         let time = now.duration_since(self.started).as_secs_f32();
         let tracking_mass = self.camera.tracking_mass();
         let projection = self.renderer.projection();
@@ -89,10 +178,10 @@ impl App {
         };
         self.camera.update(dt, framing, projection);
         if let Err(err) = self.renderer.render(
-            time,
+            &self.window,
             self.camera.view(),
+            self.playback.prediction(),
             self.time_multiplier,
-            tracking_mass,
             self.camera.following(),
         ) {
             eprintln!("Rendering failed: {err}");
@@ -107,7 +196,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut app = App::new(&event_loop, impact)?;
     event_loop.run(move |event, target| match event {
         Event::WindowEvent { window_id, event } if window_id == app.window.id() => app.handle_window_event(event, target),
-        Event::AboutToWait => app.window.request_redraw(),
+        Event::AboutToWait => app.tick(target),
         _ => {}
     })?;
     Ok(())

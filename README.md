@@ -9,11 +9,11 @@ cargo run --release -- --impact 0.85
 
 The default encounter uses an impact setting of 0.23. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only.
 
-The demo opens in borderless fullscreen. Left-drag to rotate the camera, scroll to move forward or backward, hold the arrow keys to move sideways or vertically, and press Escape to exit. The app prints the graphics adapter at startup. Software Vulkan can make simulation time pass more slowly than wall-clock time.
+The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera, scroll to move forward or backward, hold the arrow keys to move sideways or vertically, and press Escape to exit. The app prints the graphics adapter at startup. Software Vulkan can make simulation time pass more slowly than wall-clock time.
 
 Hold `A` or `D` to orbit the center of mass left or right, and `W` or `S` to orbit above or below. `Q` and `E` orbit up-left and up-right. `Z` and `C` orbit down-left and down-right. The camera points toward the center as it orbits.
 
-Press `+` to double simulation speed and `-` to halve it. The multiplier in the top right ranges from 1× to 2¹⁶× (65,536×) and starts at 1×. `LIMIT` appears when the graphics adapter falls behind the requested speed.
+Press `+` to double simulation speed and `-` to halve it. The multiplier in the top right ranges from 1× to 2¹⁶× (65,536×) and starts at 1×. Fast-forward draws fewer frames and uses the freed GPU time for extra physics steps. Physics still runs at a fixed timestep. `LIMIT` appears when the GPU falls behind the requested speed.
 
 Below the multiplier, the display shows the live star and black-hole counts and the approximate number of resolved collisions over the past wall-clock second.
 

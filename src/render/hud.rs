@@ -12,15 +12,18 @@ pub struct LimitCaption {
 }
 
 impl LimitCaption {
-    pub fn update(&mut self, time: f32, limited: bool) -> bool {
+    pub fn update(&mut self, time: f32, limited: bool) {
         let recently_limited = self.last_hit.is_some_and(|hit| time - hit < 0.8);
         if limited {
-            // Require two nearby hits to ignore an isolated slow frame.
+            // Require two nearby hits to ignore an isolated catch-up spike.
             self.visible |= recently_limited;
             self.last_hit = Some(time);
         } else if !recently_limited {
             self.visible = false;
         }
+    }
+
+    pub fn visible(&self) -> bool {
         self.visible
     }
 }
