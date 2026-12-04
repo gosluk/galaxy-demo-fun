@@ -117,7 +117,10 @@ impl Renderer {
             },
             alpha: wgpu::BlendComponent::REPLACE,
         };
-        let star_pipeline = pipeline(&device, &shader, &stars_layout, HDR_FORMAT, Some(additive), "fs");
+        let star_pipeline = pipeline(
+            &device, &shader, &stars_layout, HDR_FORMAT, Some(additive), "fs",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
         let post = PostProcess::new(&device, &config, &hud.view);
         let count = simulation.capacity + sky_count + light_count;
         Ok(Self {
@@ -216,7 +219,9 @@ impl Renderer {
         );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: self.post.scene(), resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
-            pass.set_pipeline(&self.star_pipeline); pass.set_bind_group(0, &self.stars_group, &[]); pass.draw(0..6, 0..self.count);
+            pass.set_pipeline(&self.star_pipeline);
+            pass.set_bind_group(0, &self.stars_group, &[]);
+            pass.draw(0..4, 0..self.count);
         }
         self.post.render(&mut encoder, &view);
         self.queue.submit(Some(encoder.finish()));
@@ -229,6 +234,7 @@ impl Renderer {
 fn pipeline(
     device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, fragment_entry: &str,
+    topology: wgpu::PrimitiveTopology,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None, bind_group_layouts: &[layout], push_constant_ranges: &[],
@@ -242,7 +248,7 @@ fn pipeline(
             entry_point: fragment_entry,
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview: None,

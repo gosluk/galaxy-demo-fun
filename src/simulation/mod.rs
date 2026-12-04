@@ -43,7 +43,10 @@ impl Body {
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct MassSample {
     pub position_mass: [f32; 4],
-    bound: [f32; 4],
+    radius: f32,
+    children: u32,
+    next: u32,
+    pad: u32,
 }
 
 pub struct Simulation {

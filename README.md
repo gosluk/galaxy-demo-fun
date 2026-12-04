@@ -29,6 +29,8 @@ A star that reaches 20 times the initial mean stellar mass becomes a black hole,
 
 Spinning black holes can independently eject tiny red stars in narrow cones around either spin pole. A newly formed black hole rarely emits. The rate quadruples for each additional collapse mass up to a simulation cap. Each ejection removes a small amount of mass and spin from the black hole and gives it a slight recoil.
 
+Stars more than 100 simulation units from the current center of mass disappear. The cutoff includes stars ejected by jets and leaves black holes and dark matter in the simulation.
+
 Ordinary stars gradate from deep red through orange and gold to white as their radius increases. Their light accumulates with a soft bloom on bright regions. Near passes can make small sparks, and direct star–star collisions produce bright yellow flashes with expanding rings. Both galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
 
 For repository structure and editing guidance, see the [code map](CODE_MAP.md).

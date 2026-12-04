@@ -46,10 +46,6 @@ fn stellar_color(heat: f32) -> vec3<f32> {
 
 @vertex
 fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOut {
-    var corners = array<vec2<f32>, 6>(
-        vec2(-1., -1.), vec2(1., -1.), vec2(-1., 1.),
-        vec2(-1., 1.), vec2(1., -1.), vec2(1., 1.),
-    );
     let first_light = p.body_count + p.sky_count;
     let background = instance >= p.body_count && instance < first_light;
     var scene: vec3<f32>;
@@ -108,7 +104,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     if kind == STAR {
         color *= clamp(3.7 / camera_z, 0.18, 1.7);
     }
-    let corner = corners[vertex];
+    let corner = 2.0 * vec2(f32(vertex & 1u), f32(vertex >> 1u)) - vec2(1.0);
     let projected = camera_xy * p.clip_per_unit;
     let scale = select(max(0.70, p.sprite_scale), 1.0, background);
     let extent = 2.0 * size * scale / p.viewport;

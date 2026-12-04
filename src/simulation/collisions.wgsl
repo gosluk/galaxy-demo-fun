@@ -103,7 +103,10 @@ fn insert_path(index: u32) -> u32 {
     atomicStore(&choices[index], NO_CONTACT);
     let path = paths[index];
     if path.start_mass.w <= 0.0 {
-        vacant[atomicAdd(&counters.free_count, 1u)] = index;
+        // A star marked for removal still occupies its slot in this snapshot.
+        if path.start_mass.w == 0.0 {
+            vacant[atomicAdd(&counters.free_count, 1u)] = index;
+        }
         return 0u;
     }
     if path.velocity_radius.w == 0.0 { return 0u; }
@@ -357,9 +360,13 @@ fn take_vacant_slot() -> u32 {
     return vacant[slot];
 }
 
+fn clear_body(index: u32) {
+    bodies[index] = Body(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+}
+
 fn merge(first: u32, second: u32, survivor: Body) -> u32 {
     bodies[first] = survivor;
-    bodies[second] = Body(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    clear_body(second);
     return NO_CONTACT;
 }
 
@@ -470,7 +477,13 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
     if index >= p.capacity { return; }
     let path = paths[index];
-    if path.start_mass.w <= 0.0 { return; }
+    if path.start_mass.w <= 0.0 {
+        if path.start_mass.w < 0.0 {
+            clear_body(index);
+            atomicSub(&counters.stars, 1u);
+        }
+        return;
+    }
 
     let choice = atomicLoad(&choices[index]);
     if choice != NO_CONTACT {

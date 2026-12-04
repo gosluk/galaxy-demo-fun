@@ -38,7 +38,8 @@ impl PostProcess {
         });
         let bloom_shader = device.create_shader_module(wgpu::include_wgsl!("bloom.wgsl"));
         let tone_shader = device.create_shader_module(wgpu::include_wgsl!("tonemap.wgsl"));
-        let bloom_pipeline = |fragment| pipeline(device, &bloom_shader, &bloom_layout, HDR_FORMAT, None, fragment);
+        let topology = wgpu::PrimitiveTopology::TriangleList;
+        let bloom_pipeline = |fragment| pipeline(device, &bloom_shader, &bloom_layout, HDR_FORMAT, None, fragment, topology);
         let filter = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Linear bloom filter"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -50,7 +51,7 @@ impl PostProcess {
             extract: bloom_pipeline("extract"),
             blur_x: bloom_pipeline("blur_x"),
             blur_y: bloom_pipeline("blur_y"),
-            tone: pipeline(device, &tone_shader, &tone_layout, config.format, None, "fs"),
+            tone: pipeline(device, &tone_shader, &tone_layout, config.format, None, "fs", topology),
             bloom_layout,
             tone_layout,
             filter,

@@ -7,6 +7,7 @@ struct Body {
 }
 
 struct Motion {
+    // Positive mass is live, zero is vacant, and negative marks a star to remove.
     start_mass: vec4<f32>,
     velocity_radius: vec4<f32>,
 }

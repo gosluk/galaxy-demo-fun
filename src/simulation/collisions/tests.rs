@@ -357,10 +357,10 @@ fn gravity_and_camera_include_halo_black_holes_and_distant_stars() {
     use crate::simulation::{gravity::Gravity, MassSample};
 
     let rules = StellarRules::new(2.7e-8);
-    let halo = Body::new([-0.6, 0.0, 0.0], [0.0; 3], 0.05);
-    let mut hole = Body::new([0.0; 3], [0.0; 3], 0.01);
+    let halo = Body::new([4.6, 0.0, 0.0], [0.0; 3], 0.05);
+    let mut hole = Body::new([5.4, 0.0, 0.0], [0.0; 3], 0.01);
     hole.velocity_radius[3] = -0.00005;
-    let mut star = star(rules, 64.0, 0.0, 0.0, 1.0);
+    let mut star = star(rules, 7.0, 0.0, 0.0, 1.0);
     star.velocity_radius[1] = 0.0;
     let initial = [halo, hole, star, Body::zeroed()];
     let bodies = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -406,4 +406,112 @@ fn gravity_and_camera_include_halo_black_holes_and_distant_stars() {
     queue.submit([encoder.finish()]);
     let swept = readback::<[[f32; 4]; 2]>(&device, &paths);
     assert_eq!(swept[1][1], hole.velocity_radius);
+}
+
+#[test]
+fn escaped_stars_leave_the_simulation_and_population_counts() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping star removal GPU test without a graphics adapter");
+        return;
+    };
+    use crate::simulation::{InitialScene, MassSample, Simulation};
+
+    let rules = StellarRules::new(2.7e-8);
+    let core = Body::new([124.0, 0.0, 0.0], [0.0; 3], 0.05);
+    let inside = star(rules, 124.0, 99.8, 0.0, 1.0);
+    let outside = star(rules, 124.0, 100.2, 0.0, 1.0);
+    // These overlap, but they are outside the cutoff from the moving system's center.
+    let near_origin = star(rules, 2.0, 0.0, 0.0, 1.0);
+    let mut hole = black_hole(rules, 124.0, -114.0, 1.0);
+    hole.spin = [0.0; 4];
+    let scene = InitialScene {
+        bodies: vec![core, inside, outside, near_origin, near_origin, hole],
+        sky: Vec::new(),
+        stellar_rules: rules,
+    };
+    let sim = Simulation::new(&device, &queue, &scene, CollisionStats::initial(&scene.bodies));
+    let body_out = readback_buffer(&device, std::mem::size_of_val(scene.bodies.as_slice()) as u64);
+    let stats_out = readback_buffer(&device, std::mem::size_of::<CollisionStats>() as u64);
+    let mass_out = readback_buffer(&device, sim.camera_mass_size());
+
+    for _ in 0..2 {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        sim.step(&mut encoder);
+        sim.copy_collision_stats(&mut encoder, &stats_out);
+        sim.copy_camera_mass(&mut encoder, &mass_out);
+        encoder.copy_buffer_to_buffer(&sim.bodies, 0, &body_out, 0, body_out.size());
+        queue.submit([encoder.finish()]);
+
+        let bodies = readback::<Body>(&device, &body_out);
+        assert_eq!(bodies[0].position_mass[3], core.position_mass[3]);
+        assert_eq!(bodies[1].position_mass[3], inside.position_mass[3]);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&bodies[2..5]), &[0; 3 * std::mem::size_of::<Body>()]);
+        assert_eq!(bodies[5].position_mass[3], hole.position_mass[3]);
+        assert_eq!(readback::<CollisionStats>(&device, &stats_out),
+            [CollisionStats { stars: 1, black_holes: 1, resolved: 0 }]);
+        let remaining: f64 = readback::<MassSample>(&device, &mass_out).iter()
+            .map(|sample| f64::from(sample.position_mass[3])).sum();
+        let expected: f64 = [core, inside, hole].iter().map(|body| f64::from(body.position_mass[3])).sum();
+        assert!((remaining - expected).abs() < 1e-8);
+        body_out.unmap();
+        stats_out.unmap();
+        mass_out.unmap();
+    }
+}
+
+#[test]
+fn gravity_combines_dense_leaf_shards_and_rebuilds_traversal_links() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping gravity GPU test without a graphics adapter");
+        return;
+    };
+    use crate::simulation::{gravity::Gravity, MassSample, SOFTENING};
+
+    const SOURCES: usize = 2048;
+    let source_mass = 1.0 / 4_194_304.0;
+    let target_mass = 1.0 / 4096.0;
+    let target = [0.34, 0.34, 0.11];
+    let mut input = vec![Body::new(target, [0.0; 3], target_mass); SOURCES + 1];
+    input[0].velocity_radius[3] = -0.0002; // Use the tree and exclude the target's own mass.
+    let bodies = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Dense gravity fixture"), size: std::mem::size_of_val(input.as_slice()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+    });
+    let motion = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Dense gravity paths"), size: input.len() as u64 * 32,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+    });
+    let dt = 1.0 / 30.0;
+    let gravity = Gravity::new(&device, &bodies, &motion, input.len() as u32, dt);
+    let path = readback_buffer(&device, 32);
+    let mass_samples = readback_buffer(&device, gravity.camera_mass_size());
+
+    // Move the entire cluster between branches and reuse the same GPU buffers.
+    for axis in 0..2 {
+        for (i, body) in input[1..].iter_mut().enumerate() {
+            let mut position = target;
+            position[axis] = if i % 2 == 0 { -0.34 } else { -0.36 };
+            *body = Body::new(position, [0.0; 3], source_mass);
+        }
+        queue.write_buffer(&bodies, 0, bytemuck::cast_slice(&input));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        gravity.rebuild(&mut encoder);
+        gravity.drift(&mut encoder);
+        gravity.copy_camera_mass(&mut encoder, &mass_samples);
+        encoder.copy_buffer_to_buffer(&motion, 0, &path, 0, 32);
+        queue.submit([encoder.finish()]);
+
+        let total = SOURCES as f32 * source_mass;
+        let samples = readback::<MassSample>(&device, &mass_samples);
+        assert_eq!(samples.iter().map(|sample| sample.position_mass[3]).sum::<f32>(), total + target_mass);
+        let delta = -0.35 - target[axis];
+        let expected = dt * delta * total / (delta * delta + SOFTENING * SOFTENING).powf(1.5);
+        let velocity = readback::<[[f32; 4]; 2]>(&device, &path)[0][1];
+        for (i, component) in velocity[..3].iter().enumerate() {
+            let expected = if i == axis { expected } else { 0.0 };
+            assert!((component - expected).abs() < 1e-8, "axis {i}: {component} vs {expected}");
+        }
+        path.unmap();
+        mass_samples.unmap();
+    }
 }

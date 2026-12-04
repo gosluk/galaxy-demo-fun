@@ -7,6 +7,8 @@ const TREE_DEPTH: u32 = 6;
 const FOLLOW_DEPTH: u32 = 5;
 const FIELD_SIZE: u32 = 33;
 const FIELD_CELL: f32 = 0.30;
+const BIN_SHARDS: u32 = 16;
+const STAR_RETENTION_RADIUS: f32 = 100.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -17,7 +19,8 @@ struct Params {
     leaf_resolution: u32,
     cell_size: f32,
     softening_squared: f32,
-    pad: [f32; 2],
+    bin_shards: u32,
+    star_retention_radius_squared: f32,
 }
 
 pub(super) struct Gravity {
@@ -27,6 +30,7 @@ pub(super) struct Gravity {
     bin: wgpu::ComputePipeline,
     leaves: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
+    thread: wgpu::ComputePipeline,
     field: wgpu::ComputePipeline,
     kick: wgpu::ComputePipeline,
     level_stride: u32,
@@ -47,7 +51,8 @@ impl Gravity {
             label: Some("Gravity parameters"),
             contents: bytemuck::bytes_of(&Params {
                 dt, body_count: count, field_size: FIELD_SIZE, leaf_resolution: 1 << TREE_DEPTH,
-                cell_size: FIELD_CELL, softening_squared: SOFTENING * SOFTENING, pad: [0.0; 2],
+                cell_size: FIELD_CELL, softening_squared: SOFTENING * SOFTENING, bin_shards: BIN_SHARDS,
+                star_retention_radius_squared: STAR_RETENTION_RADIUS * STAR_RETENTION_RADIUS,
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -64,7 +69,10 @@ impl Gravity {
         let storage = |label, size, extra| device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | extra, mapped_at_creation: false,
         });
-        let bins = storage("Gravity leaf mass and position sums", u64::from(level_count(TREE_DEPTH)) * 16, wgpu::BufferUsages::COPY_DST);
+        let bins = storage(
+            "Sharded gravity leaf moments", u64::from(level_count(TREE_DEPTH) * BIN_SHARDS) * 16,
+            wgpu::BufferUsages::COPY_DST,
+        );
         let tree = storage(
             "Gravity tree", u64::from(level_start(TREE_DEPTH + 1)) * std::mem::size_of::<MassSample>() as u64,
             wgpu::BufferUsages::COPY_SRC,
@@ -106,7 +114,7 @@ impl Gravity {
         Self {
             bins, tree, group, level_stride, body_groups: count.div_ceil(WORKGROUP),
             bin: pipeline("bin_mass"), leaves: pipeline("write_leaves"), reduce: pipeline("reduce_level"),
-            field: pipeline("sample_field"), kick: pipeline("kick"),
+            thread: pipeline("thread_tree"), field: pipeline("sample_field"), kick: pipeline("kick"),
         }
     }
 
@@ -125,6 +133,8 @@ impl Gravity {
             pass.set_bind_group(0, &self.group, &[depth * self.level_stride]);
             pass.dispatch_workgroups(level_count(depth).div_ceil(WORKGROUP), 1, 1);
         }
+        pass.set_pipeline(&self.thread);
+        pass.dispatch_workgroups(level_start(TREE_DEPTH + 1).div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.field);
         pass.dispatch_workgroups(FIELD_SIZE.pow(3).div_ceil(WORKGROUP), 1, 1);
     }
