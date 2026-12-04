@@ -32,15 +32,18 @@ pub(super) struct StellarRules {
     pub reference_mass: f32,
     pub reference_radius: f32,
     pub collapse_mass: f32,
+    pub capture_radius_at_collapse: f32,
     pub minimum_mass: f32,
 }
 
 impl StellarRules {
     pub(super) fn new(reference_mass: f32) -> Self {
+        let reference_radius = 0.00016;
         Self {
             reference_mass,
-            reference_radius: 0.00016,
-            collapse_mass: 14.0 * reference_mass,
+            reference_radius,
+            collapse_mass: 20.0 * reference_mass,
+            capture_radius_at_collapse: 1.35 * reference_radius,
             minimum_mass: 0.13 * reference_mass,
         }
     }
@@ -60,7 +63,7 @@ struct Params {
     probe_count: u32,
     flashes_per_step: u32,
     flash_pages: u32,
-    pad: u32,
+    capture_radius_at_collapse: f32,
     reference_mass: f32,
     reference_radius: f32,
     collapse_mass: f32,
@@ -99,7 +102,8 @@ impl Collisions {
             label: Some("Collision parameters"),
             contents: bytemuck::bytes_of(&Params {
                 dt, capacity, bucket_mask: bucket_count - 1, spark_stride: SPARK_STRIDE,
-                probe_count, flashes_per_step: FLASHES_PER_STEP, flash_pages: FLASH_PAGES, pad: 0,
+                probe_count, flashes_per_step: FLASHES_PER_STEP, flash_pages: FLASH_PAGES,
+                capture_radius_at_collapse: rules.capture_radius_at_collapse,
                 reference_mass: rules.reference_mass, reference_radius: rules.reference_radius,
                 collapse_mass: rules.collapse_mass, minimum_mass: rules.minimum_mass,
             }),

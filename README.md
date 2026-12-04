@@ -19,8 +19,8 @@ Below the multiplier, the display shows the live star and black-hole counts and 
 
 Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
 
-The GPU advances 636,000 stars and both diffuse haloes. Each star has a mass and a collision radius. Slow hits merge, fast grazing hits exchange mass, and fast direct hits can make three stars from two. The products retain the incoming mass and momentum. The collision radii and collapse threshold are scaled for the demo.
+The GPU advances 636,000 stars and both diffuse haloes. Each star has a mass and a collision radius. Slow hits merge. Fast hits normally exchange mass, with a 25% chance of making a third star on direct hits that have enough material and a free slot. The products retain the incoming mass and momentum.
 
-A star that reaches the collapse threshold becomes a dark black hole. Any star or black hole that touches it is absorbed regardless of speed. Encounters between ordinary stars can make brief sparks. Both galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
+A star that reaches 20 times the initial mean stellar mass becomes a dark black hole. Its capture radius starts at 1.35 times the reference stellar radius and grows in direct proportion to its mass. Any star or black hole that touches it is absorbed regardless of speed. Encounters between ordinary stars can make brief sparks. Both galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
 
 For repository structure and editing guidance, see the [code map](CODE_MAP.md).

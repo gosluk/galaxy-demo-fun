@@ -96,8 +96,13 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
     assert_eq!(light.iter().filter(|l| l[3] > 0.0).count(), 1);
 
     let fast = [new_star(0.0, 0.0, 0.0, 1.0), new_star(0.01, 0.0, -0.6, 1.0), Body::zeroed()];
-    let (split, _) = step(&device, &queue, &fast, rules, 1);
-    assert_conserved(&fast, &split, 3, rules.reference_mass);
+    // The first step rejects a split for slots 0 and 1 and accepts it for slots 1 and 2.
+    let (no_split, _) = step(&device, &queue, &fast, rules, 1);
+    assert_conserved(&fast, &no_split, 2, rules.reference_mass);
+    assert!(no_split[0].position_mass[3] < fast[0].position_mass[3]);
+    let eligible = [fast[2], fast[0], fast[1]];
+    let (split, _) = step(&device, &queue, &eligible, rules, 1);
+    assert_conserved(&eligible, &split, 3, rules.reference_mass);
     for a in 0..3 {
         assert!(split[a].velocity_radius[3] > 0.0);
         for b in a + 1..3 {
@@ -106,9 +111,11 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
             assert!(d2 > r * r, "spawned overlapping stars");
         }
     }
-    let (full, _) = step(&device, &queue, &fast[..2], rules, 1);
-    assert_conserved(&fast, &full, 2, rules.reference_mass);
-    assert!(full[0].position_mass[3] < fast[0].position_mass[3]);
+    let halo = Body::new([1.0, 0.0, 0.0], [0.0; 3], rules.reference_mass);
+    let no_vacancy = [halo, fast[0], fast[1]];
+    let (full, _) = step(&device, &queue, &no_vacancy, rules, 1);
+    assert_conserved(&no_vacancy, &full, 3, rules.reference_mass);
+    assert!(full[1].position_mass[3] < no_vacancy[1].position_mass[3]);
 
     let grazing = [new_star(-0.003, 0.00030, 0.24, 1.0), new_star(0.0, 0.0, 0.0, 1.25), Body::zeroed()];
     let (exchange, _) = step(&device, &queue, &grazing, rules, 1);
@@ -116,13 +123,20 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_momentum() {
     assert!(exchange[0].position_mass[3] < grazing[0].position_mass[3]);
     assert!(exchange[1].position_mass[3] > grazing[1].position_mass[3]);
 
-    let heavy = [new_star(0.0, 0.0, 0.0, 7.5), new_star(0.0004, 0.0, 0.0, 7.5)];
+    let below_collapse = [new_star(0.0, 0.0, 0.0, 7.5), new_star(0.0004, 0.0, 0.0, 7.5)];
+    let (still_a_star, _) = step(&device, &queue, &below_collapse, rules, 1);
+    assert_conserved(&below_collapse, &still_a_star, 1, rules.reference_mass);
+    assert!(still_a_star[0].velocity_radius[3] > 0.0);
+
+    let heavy = [new_star(0.0, 0.0, 0.0, 11.0), new_star(0.0004, 0.0, 0.0, 11.0)];
     let (collapsed, _) = step(&device, &queue, &heavy, rules, 1);
     assert_conserved(&heavy, &collapsed, 1, rules.reference_mass);
     let hole = collapsed[0];
-    assert!(hole.velocity_radius[3] < 0.0);
+    let expected_radius = -1.35 * rules.reference_radius * (22.0 / 20.0);
+    assert!((hole.velocity_radius[3] - expected_radius).abs() < 1e-9);
     assert_eq!(hole.appearance, [0.0; 4]);
-    for mut intruder in [new_star(0.01, hole.position_mass[1], -0.60, 1.0), hole] {
+    // This off-center pass only captures the star with the larger radius.
+    for mut intruder in [new_star(0.01, hole.position_mass[1] + 0.00030, -0.60, 1.0), hole] {
         intruder.position_mass[0] = 0.01;
         intruder.velocity_radius[0] = -0.60;
         let capture = [hole, intruder, Body::zeroed()];

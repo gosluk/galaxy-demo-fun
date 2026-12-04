@@ -6,7 +6,7 @@ struct Params {
     probe_count: u32,
     flashes_per_step: u32,
     flash_pages: u32,
-    padding: u32,
+    capture_radius_at_collapse: f32,
     reference_mass: f32,
     reference_radius: f32,
     collapse_mass: f32,
@@ -23,7 +23,7 @@ struct Counters {
     free_count: atomic<u32>,
     allocated: atomic<u32>,
     flash_count: atomic<u32>,
-    flash_page: u32,
+    step_index: u32,
     stars: atomic<u32>,
     black_holes: atomic<u32>,
     resolved: atomic<u32>,
@@ -45,6 +45,7 @@ const NO_CONTACT = 0xffffffffu;
 const BASE_CELL = 0.008;
 const NEAR_RADIUS = 0.0065;
 const FLASH_TIME = 0.085;
+const THIRD_STAR_CHANCE = 0.25;
 
 var<workgroup> group_tiers: atomic<u32>;
 
@@ -76,7 +77,7 @@ fn begin_step() {
     atomicStore(&counters.free_count, 0u);
     atomicStore(&counters.allocated, 0u);
     atomicStore(&counters.flash_count, 0u);
-    counters.flash_page = (counters.flash_page + 1u) % p.flash_pages;
+    counters.step_index += 1u;
 }
 
 fn insert_path(index: u32) -> u32 {
@@ -186,7 +187,7 @@ fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
 
 fn member_radius(mass: f32, hole: bool) -> f32 {
     if hole {
-        return -0.45 * p.reference_radius * (mass / p.collapse_mass);
+        return -p.capture_radius_at_collapse * (mass / p.collapse_mass);
     }
     return p.reference_radius * pow(mass / p.reference_mass, 1.0 / 3.0);
 }
@@ -203,7 +204,8 @@ fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>
 fn flash(position: vec3<f32>) {
     let slot = atomicAdd(&counters.flash_count, 1u);
     if slot < p.flashes_per_step {
-        let offset = p.probe_count + counters.flash_page * p.flashes_per_step;
+        let page = counters.step_index % p.flash_pages;
+        let offset = p.probe_count + page * p.flashes_per_step;
         lights[offset + slot] = vec4(position, FLASH_TIME);
     }
 }
@@ -270,6 +272,15 @@ fn exchange(
     bodies[second] = remnant(center + gap * fraction + vb * remainder, vb, second_mass, bodies[second].appearance, false);
 }
 
+fn third_star_roll(first: u32, second: u32) -> f32 {
+    // Mix the ordered pair and step so repeated encounters get a fresh roll.
+    var bits = (first * 0x9e3779b9u) ^ (second * 0x85ebca6bu) ^ counters.step_index;
+    bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
+    bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
+    bits ^= bits >> 16u;
+    return f32(bits >> 8u) * (1.0 / 16777216.0);
+}
+
 fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     let time = candidate_time(a, b) * p.dt;
     let remainder = max(0.0, p.dt - time);
@@ -294,7 +305,7 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     }
     let normal = contact_normal(b_pos - a_pos, relative);
     let directness = clamp(-dot(relative, normal) * inverseSqrt(speed_squared), 0.0, 1.0);
-    if directness >= 0.65 {
+    if directness >= 0.65 && third_star_roll(first, second) < THIRD_STAR_CHANCE {
         let third_mass = min(0.28 * total, 2.0 * (min(masses.x, masses.y) - p.minimum_mass));
         if third_mass >= p.minimum_mass {
             let slot = atomicAdd(&counters.allocated, 1u);
