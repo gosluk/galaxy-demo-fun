@@ -43,6 +43,8 @@ Mergers store the incoming spin and orbital angular momentum as remnant spin. Ma
 
 `Playback` scales elapsed wall time by the base playback rate and requested multiplier. It retains up to two steps of credit and caps visual prediction at one step. The event loop keeps at most one GPU submission in flight. `FramePacing` spaces out draws at higher speeds and lets ready steps take priority between draws. Skipping a draw leaves the physics timestep and collision resolution intact. If the compositor defers a redraw request, ready physics steps resume after a short grace period.
 
+`App::handle_key` toggles pause with `P` and shows the state in the window title. While paused, `App::tick` skips physics steps and playback credit stays fixed. Camera updates and rendering continue at the normal draw cadence.
+
 ## Data contracts to keep in sync
 
 - **Bodies and paths.** `simulation::Body` is four four-float vectors (64 bytes). [body.wgsl](src/simulation/body.wgsl) is prepended to the gravity, collision, and star shaders. `position_mass.w` holds mass, with zero for vacant slots. `velocity_radius.w` is positive for stars, negative for black holes, and zero for collisionless halo mass. `spin.xyz` stores intrinsic angular momentum in world coordinates and is zero for the halo and vacant slots. `Motion` contains the start position, mass, kicked velocity, and signed radius (32 bytes). The selected pair's resolver reads spin from the live bodies before either body is changed.

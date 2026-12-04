@@ -14,6 +14,7 @@ use winit::{
 const MAX_TIME_MULTIPLIER: f32 = (1_u32 << 16) as f32;
 const GPU_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const REDRAW_GRACE: Duration = Duration::from_millis(4);
+const WINDOW_TITLE: &str = "GALAXY // GPU — drag to look, ESC to exit";
 
 struct App {
     window: Arc<Window>,
@@ -23,6 +24,7 @@ struct App {
     last_frame: Instant,
     last_tick: Instant,
     time_multiplier: f32,
+    paused: bool,
     playback: Playback,
     pacing: FramePacing,
     redraw_requested: Option<Instant>,
@@ -33,7 +35,7 @@ struct App {
 impl App {
     fn new(event_loop: &EventLoop<()>, impact: f32) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(WindowBuilder::new()
-            .with_title("GALAXY // GPU — drag to look, ESC to exit")
+            .with_title(WINDOW_TITLE)
             .with_inner_size(PhysicalSize::new(960, 640))
             .build(event_loop)?);
         let scene = InitialScene::new(impact);
@@ -43,7 +45,7 @@ impl App {
         let now = Instant::now();
         Ok(Self {
             window, renderer, camera: Camera::new(), started: now, last_frame: now, last_tick: now,
-            time_multiplier: 1.0, playback: Playback::default(),
+            time_multiplier: 1.0, paused: false, playback: Playback::default(),
             pacing: FramePacing::new(Duration::from_secs_f64(refresh_hz.recip())),
             redraw_requested: None, drawable: true, occluded: false,
         })
@@ -63,6 +65,17 @@ impl App {
             self.camera.set_orbit_key(character, pressed);
         }
         if !pressed { return; }
+        if event.physical_key == PhysicalKey::Code(KeyCode::KeyP) {
+            self.accrue_playback(Instant::now());
+            self.paused = !self.paused;
+            self.window.set_title(if self.paused {
+                "GALAXY // GPU — paused (P to resume)"
+            } else {
+                WINDOW_TITLE
+            });
+            self.pacing.redraw();
+            return;
+        }
         if event.physical_key == PhysicalKey::Code(KeyCode::KeyF) {
             self.camera.toggle_follow();
             return;
@@ -110,9 +123,13 @@ impl App {
     }
 
     fn accrue_playback(&mut self, now: Instant) {
-        let limited = self.playback.accrue(now - self.last_tick, self.time_multiplier);
+        let limited = !self.paused && self.playback.accrue(now - self.last_tick, self.time_multiplier);
         self.last_tick = now;
         self.renderer.update_limit((now - self.started).as_secs_f32(), limited);
+    }
+
+    fn frame_multiplier(&self) -> f32 {
+        if self.paused { 1.0 } else { self.time_multiplier }
     }
 
     fn tick(&mut self, target: &EventLoopWindowTarget<()>) {
@@ -124,8 +141,8 @@ impl App {
         }
 
         let can_draw = self.drawable && !self.occluded;
-        let step_ready = self.playback.step_ready();
-        if can_draw && self.pacing.draw_due(now, self.time_multiplier, step_ready) {
+        let step_ready = !self.paused && self.playback.step_ready();
+        if can_draw && self.pacing.draw_due(now, self.frame_multiplier(), step_ready) {
             let requested = *self.redraw_requested.get_or_insert_with(|| {
                 self.window.request_redraw();
                 now
@@ -146,21 +163,21 @@ impl App {
             return;
         }
 
-        let mut wake = now + self.playback.until_step(self.time_multiplier);
+        let mut wake = (!self.paused).then(|| now + self.playback.until_step(self.time_multiplier));
         if can_draw {
-            let next_draw = self.pacing.next_draw(now, self.time_multiplier);
+            let next_draw = self.pacing.next_draw(now, self.frame_multiplier());
             if next_draw > now {
-                wake = wake.min(next_draw);
+                wake = Some(wake.map_or(next_draw, |step| step.min(next_draw)));
             }
         }
-        target.set_control_flow(ControlFlow::WaitUntil(wake));
+        target.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn draw(&mut self, target: &EventLoopWindowTarget<()>) {
         self.redraw_requested = None;
         let now = Instant::now();
         if !self.drawable || self.occluded
-            || !self.pacing.draw_due(now, self.time_multiplier, self.playback.step_ready())
+            || !self.pacing.draw_due(now, self.frame_multiplier(), !self.paused && self.playback.step_ready())
             || !self.renderer.gpu_idle()
         {
             return;

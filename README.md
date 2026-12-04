@@ -1,6 +1,8 @@
 # Galaxy
 
-A demoscene-style galaxy encounter rendered with wgpu. Two rotating stellar discs and their dark matter haloes start on a bound orbit. After initialization, both groups evolve in a shared gravitational field.
+A galaxy fun encounter rendered with wgpu. Two rotating stellar discs and their dark matter haloes start on a bound orbit. After initialization, both groups evolve in a shared gravitational field.
+
+![alt text](image.png)
 
 ```sh
 cargo run --release
@@ -14,6 +16,8 @@ The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera,
 Hold `A` or `D` to orbit the center of mass left or right, and `W` or `S` to orbit above or below. `Q` and `E` orbit up-left and up-right. `Z` and `C` orbit down-left and down-right. All eight directions can make continuous full loops while the camera points toward the center.
 
 Press `+` to double simulation speed and `-` to halve it. The multiplier in the top right ranges from 1× to 2¹⁶× (65,536×) and starts at 1×. Fast-forward draws fewer frames and uses the freed GPU time for extra physics steps. Physics still runs at a fixed timestep. `LIMIT` appears when the GPU falls behind the requested speed.
+
+Press `P` to pause or resume the simulation. You can still move the camera while paused, and the window title shows the pause state.
 
 Below the multiplier, the display shows the live star and black-hole counts and the approximate number of resolved collisions over the past wall-clock second.
 
