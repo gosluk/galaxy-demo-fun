@@ -93,6 +93,13 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
             let luminosity = mix(0.075, 1.25, heat * heat * sqrt(heat)) * (0.34 + 1.55 * style.w);
             color = stellar_color(heat) * tint * luminosity;
             size = mix(1.30, 2.40, heat) * clamp(radius / 0.57, 0.75, 1.0);
+            // Bright jet profiles give tiny ejecta elevated brightness.
+            // Widen their glow independently of the physical radius.
+            if style.w > 4.0 && radius < 0.57 {
+                let glow = smoothstep(4.0, 10.0, style.w) * (1.0 - smoothstep(0.32, 0.57, radius));
+                color *= 1.0 + 1.5 * glow;
+                size = mix(size, 2.45, glow);
+            }
         }
     }
 

@@ -13,6 +13,7 @@ const DT: f64 = 1.0 / 30.0;
 const WORKGROUP: u32 = 128;
 pub(crate) const SOFTENING: f32 = 0.22;
 const SPARE_BODIES: usize = 32_768;
+const GALACTIC_JET_SPARE_BODIES: usize = 98_304;
 const BODY_SHADER: &str = include_str!("body.wgsl");
 
 // A positive radius marks a star, a negative radius marks a black hole, and
@@ -60,8 +61,16 @@ impl InitialScene {
         self.stellar_rules.capture_radius(mass)
     }
 
+    pub fn set_capture_radius_at_mass(&mut self, mass: f32, radius: f32) {
+        self.stellar_rules.capture_radius_at_collapse = radius * (self.stellar_rules.collapse_mass / mass);
+    }
+
     pub fn use_prominent_jets(&mut self) {
         self.stellar_rules.jet_profile = JetProfile::Prominent;
+    }
+
+    pub fn use_galactic_jets(&mut self) {
+        self.stellar_rules.jet_profile = JetProfile::Galactic;
     }
 
     pub fn reference_radius(&self) -> f32 {
@@ -91,7 +100,11 @@ impl Simulation {
         device: &wgpu::Device, queue: &wgpu::Queue, scene: &InitialScene, initial_stats: CollisionStats,
     ) -> Self {
         let mut initial = scene.bodies.clone();
-        initial.resize(initial.len() + SPARE_BODIES, bytemuck::Zeroable::zeroed());
+        let spare_bodies = match scene.stellar_rules.jet_profile {
+            JetProfile::Galactic => GALACTIC_JET_SPARE_BODIES,
+            _ => SPARE_BODIES,
+        };
+        initial.resize(initial.len() + spare_bodies, bytemuck::Zeroable::zeroed());
         let capacity = initial.len() as u32;
         let bodies = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Live stars, black holes and halo"),

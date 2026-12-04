@@ -401,6 +401,72 @@ fn gpu_binary_scenarios_keep_their_companions_and_feed_the_jets() {
 }
 
 #[test]
+fn gpu_active_galaxies_approach_and_both_launch_dense_jets() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping active galaxy GPU test without a graphics adapter");
+        return;
+    };
+    use crate::{scenario::AVAILABLE, simulation::Simulation};
+
+    let scenario = AVAILABLE.iter().find(|scenario| scenario.id == "active-galaxy").unwrap();
+    let scene = (scenario.initialize)(&[]).unwrap();
+    let initial = CollisionStats::initial(&scene.bodies);
+    assert_eq!(initial.stars, 450_000);
+    assert_eq!(initial.black_holes, 2);
+    let first_nucleus = scene.bodies.len() - 2;
+    let nuclei = &scene.bodies[first_nucleus..];
+    let diffuse_mass = scene.bodies[..first_nucleus]
+        .iter()
+        .map(|body| f64::from(body.position_mass[3]))
+        .sum::<f64>();
+    let nucleus_mass: f64 = nuclei.iter().map(|body| f64::from(body.position_mass[3])).sum();
+    assert!(nucleus_mass > diffuse_mass);
+
+    let dot = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    let [first_spin, second_spin] = [nuclei[0].spin, nuclei[1].spin];
+    let axis_cosine = dot(first_spin, second_spin)
+        / (dot(first_spin, first_spin) * dot(second_spin, second_spin)).sqrt();
+    assert!(axis_cosine.abs() < 0.6);
+    let distance_squared = |a: &Body, b: &Body| {
+        (0..3).map(|axis| (a.position_mass[axis] - b.position_mass[axis]).powi(2)).sum::<f32>()
+    };
+
+    let sim = Simulation::new(&device, &queue, &scene, initial);
+    let nucleus_offset = first_nucleus as u64 * std::mem::size_of::<Body>() as u64;
+    let output = readback_buffer(&device, sim.bodies.size() - nucleus_offset);
+    let stats_out = readback_buffer(&device, std::mem::size_of::<CollisionStats>() as u64);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    for _ in 0..24 {
+        sim.step(&mut encoder);
+    }
+    encoder.copy_buffer_to_buffer(&sim.bodies, nucleus_offset, &output, 0, output.size());
+    sim.copy_collision_stats(&mut encoder, &stats_out);
+    queue.submit([encoder.finish()]);
+
+    assert_eq!(readback::<CollisionStats>(&device, &stats_out)[0].black_holes, 2);
+    let bodies = readback::<Body>(&device, &output);
+    let (current_nuclei, spare_slots) = bodies.split_at(2);
+    assert!(distance_squared(&current_nuclei[0], &current_nuclei[1])
+        < distance_squared(&nuclei[0], &nuclei[1]));
+    for (current, initial) in current_nuclei.iter().zip(nuclei) {
+        assert!(current.velocity_radius[3] < 0.0);
+        assert!(current.position_mass[3] < initial.position_mass[3]);
+    }
+    let mut poles = [[0; 2]; 2];
+    for star in spare_slots {
+        if star.velocity_radius[3] <= 0.0 || star.appearance[3] < 10.0 { continue; }
+        let index = usize::from(distance_squared(star, &current_nuclei[1])
+            < distance_squared(star, &current_nuclei[0]));
+        let nucleus = &current_nuclei[index];
+        let axial_offset = (0..3)
+            .map(|axis| (star.position_mass[axis] - nucleus.position_mass[axis]) * nucleus.spin[axis])
+            .sum::<f32>();
+        poles[index][usize::from(axial_offset > 0.0)] += 1;
+    }
+    assert!(poles.into_iter().flatten().all(|count| count >= 60), "{poles:?}");
+}
+
+#[test]
 fn gravity_and_camera_include_halo_black_holes_and_distant_stars() {
     let Some((device, queue)) = gpu() else {
         eprintln!("Skipping gravity GPU test without a graphics adapter");

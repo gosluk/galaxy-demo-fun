@@ -1,8 +1,11 @@
 const JET_BASE_RATE = 0.002;
 const JET_MAX_RATE = 18.0;
 const JET_CONE_COSINE = 0.93969262; // 20-degree half-angle.
+const JET_PROFILE_STANDARD = 0u;
 const JET_PROFILE_PROMINENT = 1u;
+const JET_PROFILE_GALACTIC = 2u;
 const JET_PROMINENT_PACKETS = 5u;
+const JET_GALACTIC_PACKETS = 24u;
 
 fn jet_chance(mass: f32) -> f32 {
     // Quadruple the rate per additional collapse mass. Cap it before exp2.
@@ -25,17 +28,19 @@ fn jet_direction(axis: vec3<f32>, seed: u32) -> vec3<f32> {
 
 fn emit_jets(index: u32) {
     let seed = (index * 0x9e3779b9u) ^ (counters.step_index * 0xd1b54a35u);
-    if p.jet_profile != JET_PROFILE_PROMINENT {
-        emit_jet(index, seed, false);
-        return;
+    var packets = 1u;
+    switch p.jet_profile {
+        case JET_PROFILE_PROMINENT: { packets = JET_PROMINENT_PACKETS; }
+        case JET_PROFILE_GALACTIC: { packets = JET_GALACTIC_PACKETS; }
+        default: {}
     }
     // Use independent draws and update the same hole after each ejection.
-    for (var packet = 0u; packet < JET_PROMINENT_PACKETS; packet++) {
-        emit_jet(index, seed ^ (packet * 0x94d049bbu), true);
+    for (var packet = 0u; packet < packets; packet++) {
+        emit_jet(index, seed ^ (packet * 0x94d049bbu));
     }
 }
 
-fn emit_jet(index: u32, seed: u32, prominent: bool) {
+fn emit_jet(index: u32, seed: u32) {
     let hole = bodies[index];
     let mass = hole.position_mass.w;
     if random_unit(seed) >= jet_chance(mass) { return; }
@@ -44,7 +49,13 @@ fn emit_jet(index: u32, seed: u32, prominent: bool) {
     let spin_magnitude = length(spin);
     if spin_magnitude == 0.0 { return; }
     let requested = p.minimum_mass * mix(0.5, 1.0, random_unit(seed ^ 0xc2b2ae35u));
-    let packet_mass = select(requested, 0.22 * requested, prominent);
+    var packet_mass = select(requested, 0.22 * requested, p.jet_profile == JET_PROFILE_PROMINENT);
+    if p.jet_profile == JET_PROFILE_GALACTIC {
+        // Deduct at least one representable mass step so the nucleus can
+        // still emit tiny packets even when its mass dwarfs theirs.
+        let next_lower_mass = bitcast<f32>(bitcast<u32>(mass) - 1u);
+        packet_mass = max(packet_mass, mass - next_lower_mass);
+    }
     let remaining = mass - min(packet_mass, 0.01 * mass);
     let ejected = mass - remaining;
     if ejected <= 0.0 { return; }
@@ -60,7 +71,7 @@ fn emit_jet(index: u32, seed: u32, prominent: bool) {
     let gap = direction * (1.10 * (hole_radius + star_radius));
     let speed_sample = random_unit(seed ^ 0x27d4eb2fu);
     var launch = direction * sqrt(2.0 * mass / hole_radius) * mix(3.5, 7.5, speed_sample);
-    if prominent {
+    if p.jet_profile != JET_PROFILE_STANDARD {
         // A speed above the softened escape speed keeps the plume in view
         // longer while giving the exhaust enough energy to leave the hole.
         let softened_radius = length(vec2(hole_radius, p.gravity_softening));
@@ -73,7 +84,8 @@ fn emit_jet(index: u32, seed: u32, prominent: bool) {
     let hole_inertia = moment_of_inertia(mass, hole_radius);
     let star_inertia = moment_of_inertia(ejected, star_radius);
     let star_spin = spin * min(fraction, star_inertia / hole_inertia);
-    let style = vec4(1.0, 0.52, 0.33, select(2.2, 10.0, prominent));
+    let jet_brightness = select(10.0, 12.0, p.jet_profile == JET_PROFILE_GALACTIC);
+    let style = vec4(1.0, 0.52, 0.33, select(jet_brightness, 2.2, p.jet_profile == JET_PROFILE_STANDARD));
     bodies[index] = remnant(center - gap * fraction, velocity - launch * fraction,
         remaining, vec4(0.0), spin - star_spin, true);
     bodies[slot] = remnant(center + gap * (1.0 - fraction), velocity + launch * (1.0 - fraction),

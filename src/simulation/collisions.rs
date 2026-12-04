@@ -33,6 +33,7 @@ impl CollisionStats {
 pub(super) enum JetProfile {
     Standard = 0,
     Prominent = 1,
+    Galactic = 2,
 }
 
 #[derive(Clone, Copy)]

@@ -1,5 +1,7 @@
+mod active_galaxy;
 mod base;
 mod binaries;
+mod black_holes;
 mod discs;
 mod orbits;
 mod polar_encounter;
@@ -22,6 +24,7 @@ pub const AVAILABLE: &[&Scenario] = &[
     &polar_encounter::SCENARIO,
     &binaries::STAR_HOLE,
     &binaries::DOUBLE_HOLE,
+    &active_galaxy::SCENARIO,
     &ringmaker::SCENARIO,
 ];
 

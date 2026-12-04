@@ -20,6 +20,7 @@ The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to
 | `polar-encounter` | A giant disc and a dwarf with one-twentieth its mass. The compact dwarf spins several times faster and approaches almost perpendicular to the giant's disc. |
 | `star-hole-binary` | A massive white star in a close orbit with a supermassive black hole that ejects two bright plumes. |
 | `double-hole-binary` | Two orbiting supermassive black holes with different spin axes and two plumes each. |
+| `active-galaxy` | Two mid-sized galaxies with 450,000 stars between them make a grazing encounter. Each has an enormous central black hole with two dense red jets along its own disc axis. |
 | `ringmaker` | A fast, invisible interloper passes through a face-on disc near its center, disturbing the stellar orbits and driving an outward ripple. |
 
 The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera, scroll to move forward or backward, hold the arrow keys to move sideways or vertically, and press Escape to exit. The app prints the graphics adapter at startup. Software Vulkan can make simulation time pass more slowly than wall-clock time.
@@ -38,7 +39,7 @@ The `base` scenario starts with 636,000 stars and both diffuse haloes. Stars and
 
 A star that reaches 20 times the initial mean stellar mass becomes a black hole, shown as a hollow violet ring. Its capture radius starts at 1.35 times the reference stellar radius and grows in direct proportion to its mass. Any contact involving a black hole always leaves one black hole, regardless of impact speed.
 
-Spinning black holes can independently eject tiny red stars in narrow cones around either spin pole. A newly formed black hole rarely emits. The rate quadruples for each additional collapse mass up to a simulation cap. The binary scenarios use more frequent, brighter ejecta that stay visible longer. Each ejection removes a small amount of mass and spin from the black hole and gives it a slight recoil.
+Spinning black holes can independently eject tiny red stars in narrow cones around either spin pole. A newly formed black hole rarely emits. The rate quadruples for each additional collapse mass up to a simulation cap. The binary scenarios use more frequent, brighter ejecta that stay visible longer. `active-galaxy` uses a higher-density jet profile and an extra reserve of particle slots. Each ejection removes a small amount of mass and spin from the black hole and gives it a slight recoil.
 
 Stars more than 100 simulation units from the current center of mass disappear. The cutoff includes stars ejected by jets and leaves black holes and dark matter in the simulation.
 

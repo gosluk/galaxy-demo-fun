@@ -7,6 +7,7 @@ use crate::simulation::{Body, InitialScene, SOFTENING};
 
 pub(super) struct Progenitor {
     pub mass: f32,
+    pub central: Option<CentralMass>,
     pub star_count: usize,
     pub halo_count: usize,
     pub halo_scale: f32,
@@ -16,6 +17,11 @@ pub(super) struct Progenitor {
     pub tint: [f32; 3],
     pub center: [f32; 3],
     pub velocity: [f32; 3],
+}
+
+pub(super) struct CentralMass {
+    pub mass: f32,
+    pub disc_inner_radius: f32,
 }
 
 // Each group supplies a rotating stellar disc and a collisionless halo.
@@ -92,7 +98,11 @@ impl Progenitor {
         let u = (0.94 * random.unit()).powf(2.0 / 3.0);
         let radius = self.halo_scale * (u / (1.0 - u)).sqrt();
         let position = scaled(random.direction(), radius);
-        let escape = (2.0 * self.mass / radius.hypot(self.halo_scale)).sqrt();
+        let mut escape_squared = 2.0 * self.mass / radius.hypot(self.halo_scale);
+        if let Some(central) = &self.central {
+            escape_squared += 2.0 * central.mass / radius.hypot(SOFTENING);
+        }
+        let escape = escape_squared.sqrt();
         let fraction = loop {
             let q = random.unit();
             if 0.1 * random.unit() < q * q * (1.0 - q * q).powf(3.5) {
@@ -104,9 +114,10 @@ impl Progenitor {
     }
 
     fn disc_particle(&self, random: &mut Random) -> Body {
+        let inner_radius = self.central.as_ref().map_or(0.0, |central| central.disc_inner_radius);
         let radius = loop {
             let r = -self.disc_scale * (random.unit().max(1e-7) * random.unit().max(1e-7)).ln();
-            if r < 4.8 * self.disc_scale { break r; }
+            if r >= inner_radius && r < 4.8 * self.disc_scale { break r; }
         };
         let (sin, cos) = (TAU * random.unit()).sin_cos();
         let thickness = self.disc_scale * (0.10 + 0.12 * (-radius / self.disc_scale).exp());
@@ -114,7 +125,11 @@ impl Progenitor {
         // Approximate circular speed in the combined halo and stellar disc.
         let halo = radius.hypot(self.halo_scale).hypot(SOFTENING);
         let disc = radius.hypot(self.disc_scale).hypot(SOFTENING);
-        let omega = (self.mass * (0.8 / halo.powi(3) + 0.2 / disc.powi(3))).sqrt();
+        let mut omega_squared = self.mass * (0.8 / halo.powi(3) + 0.2 / disc.powi(3));
+        if let Some(central) = &self.central {
+            omega_squared += central.mass / radius.hypot(SOFTENING).powi(3);
+        }
+        let omega = omega_squared.sqrt();
         let tangential = radius * omega * (1.0 + 0.07 * random.centered());
         let radial = 0.08 * radius * omega * random.centered();
         let velocity = [radial * cos - tangential * sin, radial * sin + tangential * cos, thickness * omega * random.centered()];

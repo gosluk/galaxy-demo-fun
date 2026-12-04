@@ -38,6 +38,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
     let groups = [
         Progenitor {
             mass: primary_mass,
+            central: None,
             star_count: STAR_COUNT - secondary_stars,
             halo_count: 512,
             halo_scale: 0.41,
@@ -50,6 +51,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
         },
         Progenitor {
             mass: secondary_mass,
+            central: None,
             star_count: secondary_stars,
             halo_count: 384,
             halo_scale: 0.30,

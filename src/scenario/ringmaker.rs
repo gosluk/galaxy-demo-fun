@@ -27,6 +27,7 @@ fn initialize(options: &[String]) -> Result<InitialScene, String> {
     );
     let disc = Progenitor {
         mass: galaxy_mass,
+        central: None,
         star_count: 320_000,
         halo_count: 768,
         halo_scale: 0.59,
