@@ -338,13 +338,29 @@ fn exchange(first: u32, second: u32, impact: Impact, escape_speed: f32, directne
         second_mass, bodies[second].appearance, spin - spin_a, false);
 }
 
-fn third_star_roll(first: u32, second: u32) -> f32 {
-    // Mix the ordered pair and step so repeated encounters get a fresh roll.
-    var bits = (first * 0x9e3779b9u) ^ (second * 0x85ebca6bu) ^ counters.step_index;
+fn random_unit(seed: u32) -> f32 {
+    var bits = seed;
     bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
     bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
     bits ^= bits >> 16u;
     return f32(bits >> 8u) * (1.0 / 16777216.0);
+}
+
+fn third_star_roll(first: u32, second: u32) -> f32 {
+    // Mix the ordered pair and step so repeated encounters get a fresh roll.
+    return random_unit((first * 0x9e3779b9u) ^ (second * 0x85ebca6bu) ^ counters.step_index);
+}
+
+fn take_vacant_slot() -> u32 {
+    let slot = atomicAdd(&counters.allocated, 1u);
+    if slot >= atomicLoad(&counters.free_count) { return NO_CONTACT; }
+    return vacant[slot];
+}
+
+fn merge(first: u32, second: u32, survivor: Body) -> u32 {
+    bodies[first] = survivor;
+    bodies[second] = Body(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    return NO_CONTACT;
 }
 
 fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
@@ -355,11 +371,7 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     let fraction_b = masses.y / total;
     let velocity = mix(a.velocity_radius.xyz, b.velocity_radius.xyz, fraction_b);
     let center = mix(a.start_mass.xyz, b.start_mass.xyz, fraction_b) + velocity * time;
-    let has_hole = min(a.velocity_radius.w, b.velocity_radius.w) < 0.0;
     let relative = b.velocity_radius.xyz - a.velocity_radius.xyz;
-    let speed_squared = dot(relative, relative);
-    let radii = abs(vec2(a.velocity_radius.w, b.velocity_radius.w));
-    let escape_squared = 2.0 * total / (radii.x + radii.y);
     let separation = b.start_mass.xyz - a.start_mass.xyz + relative * time;
     let reduced_mass = masses.x * fraction_b;
     // Measure orbital angular momentum in the pair's center of mass frame.
@@ -367,12 +379,18 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     let spin_b = bodies[second].spin.xyz;
     let angular = spin_a + spin_b + reduced_mass * cross(separation, relative);
 
-    if !has_hole { flash(center); }
-    if has_hole || speed_squared <= escape_squared {
+    let final_center = center + velocity * remainder;
+    if min(a.velocity_radius.w, b.velocity_radius.w) < 0.0 {
+        return merge(first, second, remnant(final_center, velocity, total, vec4(0.0), angular, true));
+    }
+
+    flash(center);
+    let speed_squared = dot(relative, relative);
+    let radii = vec2(a.velocity_radius.w, b.velocity_radius.w);
+    let escape_squared = 2.0 * total / (radii.x + radii.y);
+    if speed_squared <= escape_squared {
         let style = mix(bodies[first].appearance, bodies[second].appearance, fraction_b);
-        bodies[first] = remnant(center + velocity * remainder, velocity, total, style, angular, has_hole);
-        bodies[second] = Body(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
-        return NO_CONTACT;
+        return merge(first, second, remnant(final_center, velocity, total, style, angular, false));
     }
     let normal = contact_normal(separation, relative);
     let spins = PairSpin(spin_a, spin_b, vec2(moment_of_inertia(masses.x, radii.x), moment_of_inertia(masses.y, radii.y)));
@@ -381,11 +399,10 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     if directness >= 0.65 && third_star_roll(first, second) < THIRD_STAR_CHANCE {
         let third_mass = min(0.28 * total, 2.0 * (min(masses.x, masses.y) - p.minimum_mass));
         if third_mass >= p.minimum_mass {
-            let slot = atomicAdd(&counters.allocated, 1u);
-            if slot < atomicLoad(&counters.free_count) {
+            let third = take_vacant_slot();
+            if third != NO_CONTACT {
                 let first_mass = masses.x - 0.5 * third_mass;
                 let products = vec3(first_mass, total - first_mass - third_mass, third_mass);
-                let third = vacant[slot];
                 split_three(first, second, third, products, impact);
                 return third;
             }
@@ -473,6 +490,9 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     drift_body(index, path, path.velocity_radius.xyz, 0.0);
+    if path.velocity_radius.w < 0.0 {
+        emit_jet(index);
+    }
 }
 
 fn near_miss(probe: Motion, probe_index: u32) -> vec4<f32> {

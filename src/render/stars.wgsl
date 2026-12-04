@@ -96,7 +96,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
             let tint = mix(vec3(1.0), style.xyz, 0.48 * heat * (1.0 - heat));
             let luminosity = mix(0.075, 1.25, heat * heat * sqrt(heat)) * (0.34 + 1.55 * style.w);
             color = stellar_color(heat) * tint * luminosity;
-            size = mix(1.30, 2.40, heat);
+            size = mix(1.30, 2.40, heat) * clamp(radius / 0.57, 0.75, 1.0);
         }
     }
 

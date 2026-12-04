@@ -21,6 +21,10 @@ Press `F` to follow and frame the main mass automatically. The top-right display
 
 The GPU advances 636,000 stars and both diffuse haloes. Stars and black holes have mass, a collision radius, and internal spin. Slow hits merge. Fast hits normally exchange mass, with a 25% chance of making a third star on direct hits that have enough material and a free slot. The products preserve mass, linear momentum, and the total of spin and orbital angular momentum. Spin also nudges bodies sideways on very close flybys through a simplified, short range interaction.
 
-A star that reaches 20 times the initial mean stellar mass becomes a black hole, shown as a hollow violet ring. Its capture radius starts at 1.35 times the reference stellar radius and grows in direct proportion to its mass. Any star or black hole that touches it is absorbed regardless of speed. Ordinary stars gradate from deep red through orange and gold to white as their radius increases. Their light accumulates with a soft bloom on bright regions. Near passes can make small sparks, and direct star–star collisions produce bright yellow flashes with expanding rings. Both galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
+A star that reaches 20 times the initial mean stellar mass becomes a black hole, shown as a hollow violet ring. Its capture radius starts at 1.35 times the reference stellar radius and grows in direct proportion to its mass. Any contact involving a black hole always leaves one black hole, regardless of impact speed.
+
+Spinning black holes can independently eject tiny red stars in narrow cones around either spin pole. A newly formed black hole rarely emits. The rate quadruples for each additional collapse mass up to a simulation cap. Each ejection removes a small amount of mass and spin from the black hole and gives it a slight recoil.
+
+Ordinary stars gradate from deep red through orange and gold to white as their radius increases. Their light accumulates with a soft bloom on bright regions. Near passes can make small sparks, and direct star–star collisions produce bright yellow flashes with expanding rings. Both galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
 
 For repository structure and editing guidance, see the [code map](CODE_MAP.md).

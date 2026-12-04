@@ -62,6 +62,16 @@ fn star(rules: StellarRules, x: f32, y: f32, vx: f32, mass_ratio: f32) -> Body {
     body
 }
 
+fn black_hole(rules: StellarRules, x: f32, y: f32, mass_ratio: f32) -> Body {
+    let mass = mass_ratio * rules.collapse_mass;
+    let radius = mass_ratio * rules.capture_radius_at_collapse;
+    let mut body = Body::new([x, y, 0.0], [0.0; 3], mass);
+    body.velocity_radius[3] = -radius;
+    let spin = 0.4 * mass * radius * 0.04;
+    body.spin = [0.36 * spin, -0.48 * spin, 0.80 * spin, 0.0];
+    body
+}
+
 fn assert_conserved(before: &[Body], after: &[Body], expected_live: usize, reference_mass: f32) {
     let totals = |bodies: &[Body]| {
         let mut result = [0.0_f64; 7];
@@ -250,6 +260,92 @@ fn gpu_black_hole_spin_deflects_a_flyby_and_collision_takes_priority() {
     let (output, _) = step(&device, &queue, &[hole, passer, incoming], rules, 1);
     assert_eq!(output[1].velocity_radius, passer.velocity_radius);
     assert_eq!(output[2].position_mass[3], 0.0);
+}
+
+#[test]
+fn gpu_black_hole_contacts_only_merge_even_at_jetting_masses() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping black-hole merger GPU test without a graphics adapter");
+        return;
+    };
+    let rules = StellarRules::new(2.7e-8);
+    let hole = black_hole(rules, 0.0, 0.0, 9.0);
+    for mut intruder in [star(rules, 0.02, 0.0, -1.0, 1.0), black_hole(rules, 0.02, 0.0, 9.0)] {
+        intruder.velocity_radius[0] = -1.0;
+        intruder.velocity_radius[1] = 0.0;
+        for pair in [[hole, intruder], [intruder, hole]] {
+            // Both occupied slots would pass the jet roll if they were free to emit.
+            let mut input = [Body::zeroed(); 6];
+            input[4..].copy_from_slice(&pair);
+            let (output, lights) = step(&device, &queue, &input, rules, 1);
+            assert_conserved(&input, &output, 1, rules.reference_mass);
+            assert!(output[4].velocity_radius[3] < 0.0);
+            assert!(lights.iter().all(|light| light[3] == 0.0));
+        }
+    }
+}
+
+#[test]
+fn gpu_jets_grow_with_mass_and_eject_tiny_stars_along_both_poles() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("Skipping black-hole jet GPU test without a graphics adapter");
+        return;
+    };
+    let rules = StellarRules::new(2.7e-8);
+    const PER_GROUP: usize = 256;
+    const HOLES: usize = 4 * PER_GROUP;
+    let mut input: Vec<_> = (0..HOLES).map(|index| {
+        let group = index / PER_GROUP;
+        let x = (index % 32) as f32 * 0.025 - 0.4;
+        let y = (index / 32) as f32 * 0.025 - 0.4;
+        let mut hole = black_hole(rules, x, y, [1.0, 6.0, 9.0, 9.0][group]);
+        if group == 3 { hole.spin = [0.0; 4]; }
+        hole
+    }).collect();
+    input.resize(HOLES + PER_GROUP, Body::zeroed());
+    let (output, lights) = step(&device, &queue, &input, rules, 0);
+    assert!(lights.iter().all(|light| light[3] == 0.0));
+
+    let mut counts = [0; 4];
+    let mut poles = [0; 2];
+    let mut emitted = [false; HOLES];
+    for star in output[HOLES..].iter().filter(|star| star.position_mass[3] > 0.0) {
+        let index = input[..HOLES].iter().position(|hole| {
+            (0..2).all(|axis| (star.position_mass[axis] - hole.position_mass[axis]).abs() < 0.01)
+        }).unwrap();
+        assert!(!emitted[index]);
+        emitted[index] = true;
+        counts[index / PER_GROUP] += 1;
+        let before = input[index];
+        let hole = output[index];
+        let mass = star.position_mass[3];
+        assert!(star.velocity_radius[3] > 0.0 && hole.velocity_radius[3] < 0.0);
+        assert_eq!(mass, before.position_mass[3] - hole.position_mass[3]);
+        assert!((0.49 * rules.minimum_mass..=1.001 * rules.minimum_mass).contains(&mass));
+        assert!(mass < 0.01 * before.position_mass[3]);
+        assert_conserved(&[before], &[hole, *star], 2, rules.reference_mass);
+
+        let gap: [f32; 3] = std::array::from_fn(|i| star.position_mass[i] - hole.position_mass[i]);
+        let separation = gap.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!(separation > star.velocity_radius[3] - hole.velocity_radius[3]);
+        let relative: [f32; 3] = std::array::from_fn(|i| star.velocity_radius[i] - hole.velocity_radius[i]);
+        let speed = relative.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let cosine = relative.iter().zip([0.36, -0.48, 0.80]).map(|(v, axis)| v * axis).sum::<f32>() / speed;
+        assert!(cosine.abs() >= 20.0_f32.to_radians().cos());
+        poles[usize::from(cosine > 0.0)] += 1;
+        for i in 0..3 {
+            assert!((gap[i] / separation - relative[i] / speed).abs() < 5e-5);
+            let inertia_ratio = mass / before.position_mass[3] * (star.velocity_radius[3] / before.velocity_radius[3]).powi(2);
+            let expected_spin = before.spin[i] * inertia_ratio;
+            assert!((star.spin[i] - expected_spin).abs() < expected_spin.abs() * 1e-5);
+        }
+    }
+    assert!(counts[0] <= 1 && (4..40).contains(&counts[1]) && (75..155).contains(&counts[2]), "{counts:?}");
+    assert_eq!(counts[3], 0);
+    assert!(poles.into_iter().all(|count| count > 20));
+
+    let (full, _) = step(&device, &queue, &input[..HOLES], rules, 0);
+    assert_eq!(bytemuck::cast_slice::<_, f32>(&full), bytemuck::cast_slice::<_, f32>(&input[..HOLES]));
 }
 
 #[test]

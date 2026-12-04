@@ -145,7 +145,9 @@ impl Collisions {
             }),
         });
         let module = body_shader(
-            device, "Stellar collisions", concat!(include_str!("spin.wgsl"), "\n", include_str!("collisions.wgsl")),
+            device, "Stellar collisions and jets", concat!(
+                include_str!("spin.wgsl"), "\n", include_str!("collisions.wgsl"), "\n", include_str!("jets.wgsl"),
+            ),
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Collision pipeline layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[],
@@ -169,7 +171,7 @@ impl Collisions {
     pub(super) fn step(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.buckets, 0, None);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Sweep, resolve and light contacts"), timestamp_writes: None,
+            label: Some("Sweep, resolve and light contacts, and emit jets"), timestamp_writes: None,
         });
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_pipeline(&self.begin);
