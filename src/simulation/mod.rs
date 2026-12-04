@@ -1,19 +1,17 @@
 mod collisions;
-mod galaxy;
 mod gravity;
 mod playback;
 
-use collisions::Collisions;
+use collisions::{Collisions, StellarRules};
 use gravity::Gravity;
 use wgpu::util::DeviceExt;
 
-pub use galaxy::InitialScene;
 pub use collisions::CollisionStats;
 pub use playback::Playback;
 
 const DT: f64 = 1.0 / 30.0;
 const WORKGROUP: u32 = 128;
-const SOFTENING: f32 = 0.22;
+pub(crate) const SOFTENING: f32 = 0.22;
 const SPARE_BODIES: usize = 32_768;
 const BODY_SHADER: &str = include_str!("body.wgsl");
 
@@ -29,13 +27,37 @@ pub struct Body {
 }
 
 impl Body {
-    fn new([x, y, z]: [f32; 3], [vx, vy, vz]: [f32; 3], mass: f32) -> Self {
+    pub(crate) fn new([x, y, z]: [f32; 3], [vx, vy, vz]: [f32; 3], mass: f32) -> Self {
         Self {
             position_mass: [x, y, z, mass],
             velocity_radius: [vx, vy, vz, 0.0],
             appearance: [0.0; 4],
             spin: [0.0; 4],
         }
+    }
+}
+
+pub struct InitialScene {
+    pub bodies: Vec<Body>,
+    pub sky: Vec<[f32; 4]>,
+    stellar_rules: StellarRules,
+}
+
+impl InitialScene {
+    pub fn new(reference_mass: f32, body_capacity: usize) -> Self {
+        Self {
+            bodies: Vec::with_capacity(body_capacity),
+            sky: Vec::new(),
+            stellar_rules: StellarRules::new(reference_mass),
+        }
+    }
+
+    pub fn star_radius(&self, mass: f32) -> f32 {
+        self.stellar_rules.star_radius(mass)
+    }
+
+    pub fn reference_radius(&self) -> f32 {
+        self.stellar_rules.reference_radius
     }
 }
 

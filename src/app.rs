@@ -1,7 +1,9 @@
 mod frame_pacing;
+mod launch;
 
 use crate::{camera::Camera, render::Renderer, simulation::{InitialScene, Playback}};
 use frame_pacing::FramePacing;
+use launch::Launch;
 use std::{error::Error, sync::Arc, time::{Duration, Instant}};
 use winit::{
     dpi::PhysicalSize,
@@ -33,12 +35,11 @@ struct App {
 }
 
 impl App {
-    fn new(event_loop: &EventLoop<()>, impact: f32) -> Result<Self, Box<dyn Error>> {
+    fn new(event_loop: &EventLoop<()>, scene: InitialScene) -> Result<Self, Box<dyn Error>> {
         let window = Arc::new(WindowBuilder::new()
             .with_title(WINDOW_TITLE)
             .with_inner_size(PhysicalSize::new(960, 640))
             .build(event_loop)?);
-        let scene = InitialScene::new(impact);
         let renderer = pollster::block_on(Renderer::new(window.clone(), &scene))?;
         let refresh_hz = window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz())
             .filter(|&rate| rate > 0).map_or(60.0, |rate| f64::from(rate) / 1000.0);
@@ -208,29 +209,23 @@ impl App {
 }
 
 pub fn run() -> Result<(), Box<dyn Error>> {
-    let impact = encounter_impact()?;
+    let scene = match Launch::parse(std::env::args().skip(1))? {
+        Launch::Help => {
+            launch::print_help();
+            return Ok(());
+        }
+        Launch::ListScenarios => {
+            launch::print_scenarios();
+            return Ok(());
+        }
+        Launch::Run { scenario, options } => (scenario.initialize)(&options)?,
+    };
     let event_loop = EventLoop::new()?;
-    let mut app = App::new(&event_loop, impact)?;
+    let mut app = App::new(&event_loop, scene)?;
     event_loop.run(move |event, target| match event {
         Event::WindowEvent { window_id, event } if window_id == app.window.id() => app.handle_window_event(event, target),
         Event::AboutToWait => app.tick(target),
         _ => {}
     })?;
     Ok(())
-}
-
-fn encounter_impact() -> Result<f32, Box<dyn Error>> {
-    let mut args = std::env::args().skip(1);
-    match (args.next().as_deref(), args.next(), args.next()) {
-        (None, None, None) => Ok(0.23),
-        (Some("--impact"), Some(value), None) => {
-            let impact: f32 = value.parse()?;
-            if (0.0..=1.0).contains(&impact) {
-                Ok(impact)
-            } else {
-                Err("--impact must be between 0 and 1".into())
-            }
-        }
-        _ => Err("Usage: galaxy [--impact 0..1]".into()),
-    }
 }

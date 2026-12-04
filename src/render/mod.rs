@@ -81,9 +81,11 @@ impl Renderer {
         let follow = MassReadback::new(&device, simulation.camera_mass_size());
         let sky_count = scene.sky.len() as u32;
         let inverse_reference_radius = scene.reference_radius().recip();
+        // A scene without a sky still needs a nonempty storage binding.
+        let sky = if scene.sky.is_empty() { &[[0.0; 4]][..] } else { scene.sky.as_slice() };
         let star_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Sky directions and brightness"),
-            contents: bytemuck::cast_slice(&scene.sky),
+            contents: bytemuck::cast_slice(sky),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {

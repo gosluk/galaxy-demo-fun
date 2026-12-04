@@ -1,15 +1,18 @@
 # Galaxy
 
-A galaxy fun encounter rendered with wgpu. Two rotating stellar discs and their dark matter haloes start on a bound orbit. After initialization, both groups evolve in a shared gravitational field.
+A galaxy simulation rendered with wgpu. The default scenario, `base`, starts two rotating stellar discs and their dark matter haloes on a bound orbit. After initialization, both groups evolve in a shared gravitational field.
 
 ![alt text](image.png)
 
 ```sh
 cargo run --release
-cargo run --release -- --impact 0.85
+cargo run --release -- --list-scenarios
+cargo run --release -- --scenario base --impact 0.85
 ```
 
-The default encounter uses an impact setting of 0.23. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only.
+Choose a scenario at launch with `--scenario <name>`. With no selection, the app loads `base`. Run `--list-scenarios` to see available scenarios or `--help` for their launch options.
+
+The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only. `--impact` can also be used on its own to configure the default scenario.
 
 The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera, scroll to move forward or backward, hold the arrow keys to move sideways or vertically, and press Escape to exit. The app prints the graphics adapter at startup. Software Vulkan can make simulation time pass more slowly than wall-clock time.
 
@@ -23,7 +26,7 @@ Below the multiplier, the display shows the live star and black-hole counts and 
 
 Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
 
-The GPU advances 636,000 stars and both diffuse haloes. Stars and black holes have mass, a collision radius, and internal spin. Slow hits merge. Fast hits normally exchange mass, with a 25% chance of making a third star on direct hits that have enough material and a free slot. The products preserve mass, linear momentum, and the total of spin and orbital angular momentum. Spin also nudges bodies sideways on very close flybys through a simplified, short range interaction.
+The `base` scenario starts with 636,000 stars and both diffuse haloes. Stars and black holes have mass, a collision radius, and internal spin. Slow hits merge. Fast hits normally exchange mass, with a 25% chance of making a third star on direct hits that have enough material and a free slot. The products preserve mass, linear momentum, and the total of spin and orbital angular momentum. Spin also nudges bodies sideways on very close flybys through a simplified, short range interaction.
 
 A star that reaches 20 times the initial mean stellar mass becomes a black hole, shown as a hollow violet ring. Its capture radius starts at 1.35 times the reference stellar radius and grows in direct proportion to its mass. Any contact involving a black hole always leaves one black hole, regardless of impact speed.
 
