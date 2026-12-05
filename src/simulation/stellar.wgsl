@@ -1,19 +1,18 @@
 // Bulk composition only. For noncompact matter M_H = M*X and M_He = M*(1-X).
-struct Material { kind: u32, hydrogen: f32 }
+struct Material { kind: u32, hydrogen: f32, particle: bool }
 
 const FRESH_HYDROGEN = 0.72;
 const PARCELS_PER_BURST = 2048u;
 const IGNITION_MASS_RATIO = 0.08;
 
-fn material(body: Body) -> Material { return Material(body.kind, body.hydrogen); }
+fn material(body: Body) -> Material { return Material(body.kind, body.hydrogen, body.burn_rate < 0.0); }
 
-fn stellar_product(mass: f32, hydrogen: f32) -> Material {
-    if mass >= p.collapse_mass { return Material(BLACK_HOLE, 0.0); }
-    return Material(BURNING, hydrogen);
+fn neutron_mass_limit() -> f32 {
+    return 2.4 * p.reference_mass;
 }
 
 fn compact_product(mass: f32) -> Material {
-    return Material(select(NEUTRON, BLACK_HOLE, mass >= 2.4 * p.reference_mass), 0.0);
+    return Material(select(NEUTRON, BLACK_HOLE, mass >= neutron_mass_limit()), 0.0, false);
 }
 
 fn physical_base(mass: f32, kind: u32) -> f32 {
@@ -22,7 +21,10 @@ fn physical_base(mass: f32, kind: u32) -> f32 {
         case BLACK_HOLE: { return p.reference_radius * (4.24e-6 * m); }
         case NEUTRON: { return p.reference_radius * 1.72e-5; }
         case HYDROGEN_CLOUD: { return p.reference_radius * (2.8 * pow(m, 1.0 / 3.0)); }
-        default: { return p.reference_radius * pow(m, select(0.55, 0.8, m < 1.0)); }
+        default: {
+            let size = min(m, p.stellar_mass_limit / p.reference_mass);
+            return p.reference_radius * pow(size, select(0.55, 0.8, size < 1.0));
+        }
     }
 }
 
@@ -44,16 +46,21 @@ fn product_radius(mass: f32, mat: Material) -> f32 {
     return interaction_radius(mass, mat, physical_base(mass, mat.kind));
 }
 
+fn fuel_rate(mass: f32, mat: Material) -> f32 {
+    if mat.particle { return -1.0; }
+    if mat.kind != BURNING || mass <= 0.20 * p.reference_mass { return 0.0; }
+    // Keep this curve in sync with StellarRules::fuel_rate.
+    let ratio = min(mass, p.stellar_mass_limit) / p.reference_mass;
+    let exponent = select(1.5, 2.4, ratio < 1.0);
+    return FRESH_HYDROGEN * pow(ratio, exponent) / p.star_lifetime;
+}
+
 fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>, spin: vec3<f32>, mat: Material) -> Body {
     let base = physical_base(mass, mat.kind);
     let radius = interaction_radius(mass, mat, base);
-    var burn = 0.0;
-    if mat.kind == BURNING {
-        burn = FRESH_HYDROGEN / clamp(720.0 / pow(mass / p.reference_mass, 1.8), 12.0, 6000.0);
-    }
     return Body(vec4(position, mass), vec4(velocity, radius), select(style, vec4(0.0), radius < 0.0),
         spin, select(0u, BURST_JUST_ARMED, mat.kind == BLACK_HOLE && base >= hole_burst_radius()),
-        mat.kind, mat.hydrogen, base, burn);
+        mat.kind, mat.hydrogen, base, fuel_rate(mass, mat));
 }
 
 @compute @workgroup_size(128)
@@ -77,17 +84,25 @@ fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
     if bodies[i].kind == HYDROGEN_CLOUD {
         // A coarse parcel can already be self-gravitating when the pool is full.
         let gas = bodies[i];
-        if gas.position_mass.w >= IGNITION_MASS_RATIO * p.reference_mass {
+        if gas.position_mass.w >= IGNITION_MASS_RATIO * p.reference_mass &&
+            gas.position_mass.w <= p.stellar_mass_limit {
             let star = remnant(gas.position_mass.xyz, gas.velocity_radius.xyz, gas.position_mass.w,
-                gas.appearance, gas.spin.xyz, stellar_product(gas.position_mass.w, gas.hydrogen));
+                gas.appearance, gas.spin.xyz, Material(BURNING, gas.hydrogen, false));
             bodies[i] = star;
             change_population(population(star) - population(gas));
         }
         return;
     }
-    let fuel = max(0.0, bodies[i].hydrogen - p.dt * bodies[i].burn_rate);
-    bodies[i].hydrogen = fuel;
-    bodies[i].velocity_radius.w = expanded_radius(bodies[i].base_radius, fuel);
+    let rate = bodies[i].burn_rate;
+    if rate <= 0.0 { return; }
+    var fuel = bodies[i].hydrogen;
+    if fuel > 0.0 {
+        // Longer lifetimes accumulate several steps so small fuel changes remain representable.
+        if p.burn_interval > 1u && counters.step_index % p.burn_interval != 0u { return; }
+        fuel = max(0.0, fuel - p.dt * f32(p.burn_interval) * rate);
+        bodies[i].hydrogen = fuel;
+        bodies[i].velocity_radius.w = expanded_radius(bodies[i].base_radius, fuel);
+    }
     if fuel == 0.0 && atomicLoad(&counters.allocated) < atomicLoad(&counters.free_count) {
         slots[atomicAdd(&counters.exhausted, 1u)].exhausted = i;
     }
@@ -186,7 +201,7 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
             let intrinsic = parcel_spin - parcel * cross(lever, turn);
             bodies[slots[offset + i].vacant] = remnant(center + lever,
                 velocity + speed * displacement + turn, parcel, vec4(1., 0.42, 0.20, 1.),
-                intrinsic, Material(HYDROGEN_CLOUD, 1.0));
+                intrinsic, Material(HYDROGEN_CLOUD, 1.0, false));
         }
         workgroupBarrier();
     }

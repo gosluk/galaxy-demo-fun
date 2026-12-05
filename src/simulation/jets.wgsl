@@ -64,7 +64,7 @@ fn emit_jet(index: u32, seed: u32) {
 
     let direction = jet_direction(spin / spin_magnitude, seed);
     let hole_radius = abs(hole.velocity_radius.w);
-    let newborn = Material(BURNING, 1.0);
+    let newborn = Material(BURNING, 1.0, true);
     let star_radius = product_radius(ejected, newborn);
     let fraction = ejected / mass;
     let gap = direction * (1.10 * (hole_radius + star_radius));
@@ -86,7 +86,7 @@ fn emit_jet(index: u32, seed: u32) {
     let jet_brightness = select(10.0, 12.0, p.jet_profile == JET_PROFILE_GALACTIC);
     let style = vec4(1.0, 0.52, 0.33, select(jet_brightness, 2.2, p.jet_profile == JET_PROFILE_STANDARD));
     var remaining_hole = remnant(center - gap * fraction, velocity - launch * fraction,
-        remaining, vec4(0.0), spin - star_spin, Material(BLACK_HOLE, 0.0));
+        remaining, vec4(0.0), spin - star_spin, Material(BLACK_HOLE, 0.0, false));
     remaining_hole.burst_pending = select(0u, BURST_JUST_ARMED, crossed_burst_radius(hole.base_radius, remaining_hole.base_radius));
     bodies[index] = remaining_hole;
     bodies[slot] = remnant(center + gap * (1.0 - fraction), velocity + launch * (1.0 - fraction),

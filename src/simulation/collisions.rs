@@ -1,6 +1,6 @@
 use wgpu::util::DeviceExt;
 
-use super::{body_shader, Body, BLACK_HOLE, BURNING, HYDROGEN_CLOUD, INITIAL_HYDROGEN, NEUTRON, SOFTENING, WORKGROUP};
+use super::{body_shader, Body, BLACK_HOLE, BURNING, DEFAULT_STAR_LIFETIME, HYDROGEN_CLOUD, INITIAL_HYDROGEN, NEUTRON, SOFTENING, WORKGROUP};
 
 const SPARK_STRIDE: u32 = 1024;
 const FLASHES_PER_STEP: u32 = 512;
@@ -50,6 +50,9 @@ pub(super) enum JetProfile {
 pub(super) struct StellarRules {
     pub reference_mass: f32,
     pub reference_radius: f32,
+    pub stellar_mass_limit: f32,
+    pub star_lifetime: f32,
+    // Reference point for black-hole capture radii and jet rates.
     pub collapse_mass: f32,
     pub capture_radius_at_collapse: f32,
     pub minimum_mass: f32,
@@ -62,6 +65,8 @@ impl StellarRules {
         Self {
             reference_mass,
             reference_radius,
+            stellar_mass_limit: 20.0 * reference_mass,
+            star_lifetime: DEFAULT_STAR_LIFETIME,
             collapse_mass: 20.0 * reference_mass,
             capture_radius_at_collapse: 1.35 * reference_radius,
             minimum_mass: 0.13 * reference_mass,
@@ -71,12 +76,23 @@ impl StellarRules {
 
     pub(super) fn ignite(self, star: &mut Body, hydrogen: f32) {
         let ratio = star.position_mass[3] / self.reference_mass;
-        star.base_radius = self.reference_radius * ratio.powf(if ratio < 1.0 { 0.8 } else { 0.55 });
+        let size_ratio = ratio.min(self.stellar_mass_limit / self.reference_mass);
+        star.base_radius = self.reference_radius * size_ratio.powf(if size_ratio < 1.0 { 0.8 } else { 0.55 });
         star.kind = BURNING;
         star.hydrogen = hydrogen;
-        star.burn_rate = INITIAL_HYDROGEN / (720.0 / ratio.powf(1.8)).clamp(12.0, 6000.0);
+        star.burn_rate = self.fuel_rate(star.position_mass[3]);
         let spent = (1.0 - hydrogen / INITIAL_HYDROGEN).clamp(0.0, 1.0);
         star.velocity_radius[3] = star.base_radius * (1.0 + 1.6 * spent * spent);
+    }
+
+    pub(super) fn fuel_rate(self, mass: f32) -> f32 {
+        // Keep this curve in sync with stellar.wgsl.
+        if mass <= 0.20 * self.reference_mass {
+            return 0.0;
+        }
+        let ratio = mass.min(self.stellar_mass_limit) / self.reference_mass;
+        let exponent = if ratio < 1.0 { 2.4 } else { 1.5 };
+        INITIAL_HYDROGEN * ratio.powf(exponent) / self.star_lifetime
     }
 
     pub(super) fn capture_radius(self, mass: f32) -> f32 {
@@ -101,6 +117,9 @@ struct Params {
     minimum_mass: f32,
     jet_profile: u32,
     gravity_softening: f32,
+    stellar_mass_limit: f32,
+    star_lifetime: f32,
+    burn_interval: u32,
 }
 
 pub(super) struct Collisions {
@@ -146,6 +165,9 @@ impl Collisions {
                 reference_mass: rules.reference_mass, reference_radius: rules.reference_radius,
                 collapse_mass: rules.collapse_mass, minimum_mass: rules.minimum_mass,
                 jet_profile: rules.jet_profile as u32, gravity_softening: SOFTENING,
+                stellar_mass_limit: rules.stellar_mass_limit,
+                star_lifetime: rules.star_lifetime,
+                burn_interval: (rules.star_lifetime / DEFAULT_STAR_LIFETIME).ceil().max(1.0) as u32,
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });

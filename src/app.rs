@@ -222,12 +222,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             launch::print_scenarios();
             return Ok(());
         }
-        Launch::Run { scenario, options, star_retention } => {
+        Launch::Run { scenario, options, star_retention, star_lifetime } => {
             #[cfg(target_os = "linux")]
             lower_cpu_priority();
             let mut scene = (scenario.initialize)(&options)?;
             if let Some(star_retention) = star_retention {
                 scene.star_retention = star_retention;
+            }
+            if let Some(seconds) = star_lifetime {
+                scene.set_star_lifetime(seconds);
             }
             (scene, scenario.camera_distance)
         }

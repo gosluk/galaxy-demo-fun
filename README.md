@@ -8,6 +8,7 @@ A galaxy simulation rendered with wgpu. The default scenario, `base`, starts two
 cargo run --release
 cargo run --release -- --list-scenarios
 cargo run --release -- --scenario base --impact 0.85
+cargo run --release -- --scenario base --star-lifetime 7200
 ```
 
 Choose a scenario at launch with `--scenario <name>`. With no selection, the app loads `base`. Run `--list-scenarios` to see available scenarios or `--help` for their launch options.
@@ -40,28 +41,33 @@ Press `F` to follow and frame the main mass automatically. The top-right display
 
 ## The stellar cycle
 
-This is a toy galaxy designed to recycle material. A star tracks its total mass and hydrogen mass fraction `X`. Its hydrogen mass is `M × X` and helium accounts for the rest. Fusion turns hydrogen into helium at fixed total mass. More massive stars burn faster. Seeded discs contain a range of stellar ages, while newborn jet stars start with pure hydrogen.
+This is a toy galaxy designed to recycle material. A star tracks its total mass and hydrogen mass fraction `X`. Its hydrogen mass is `M × X` and helium accounts for the rest. Fusion turns hydrogen into helium at fixed total mass. Seeded discs contain a range of stellar ages.
 
-The scenario's reference mass and radius play the roles of one solar mass and radius. For a fresh star of relative mass `m`, the radius scales as `m^0.8` below one and `m^0.55` above one. As hydrogen runs out, the star swells to 2.6 times its fresh radius. A reference star starting at 72% hydrogen burns for 720 simulated seconds. The massive companion in `star-hole-binary` starts with about 12 simulated seconds of fuel, making it an easy first explosion to watch.
+The scenario's reference mass and radius play the roles of one solar mass and radius. For a fresh star of relative mass `m`, the radius scales as `m^0.8` below one and `m^0.55` above one. The stellar size limit corresponds to 20 reference masses, or about 5.2 reference radii before aging. As hydrogen runs out, the star swells to 2.6 times its fresh radius.
+
+Use `--star-lifetime <seconds>` with any scenario to set the lifetime of a fresh reference-mass star starting at 72% hydrogen. The default is 2,880 simulated seconds. For more massive stars, lifetime scales as `m^-1.5`. Below one reference mass it scales as `m^-2.4`, giving a quarter-mass star nearly 28 times the reference lifetime. Remaining fuel determines how much of that lifetime is left. The setting applies to both seeded stars and stars formed during simulation.
+
+At or below 0.20 reference masses, ordinary stars retain their fuel until they gain enough mass to burn. Hydrogen star particles emitted by jets or a black-hole burst retain their fuel even after merging with gas or other particles. If an ordinary burning star absorbs them, their hydrogen contributes to its fuel.
 
 At exhaustion the core keeps 28% of the mass and can spin up as it contracts. Its surface rotation is limited to the model's breakup speed. The ejecta carry the remaining angular momentum in their motion and spin. A core below 2.4 reference masses becomes a neutron star. A heavier core becomes a black hole. The rest bursts out in moving knots of **pure hydrogen**, even though the star has just burned its fuel. This deliberate recycling rule and the accelerated lifetimes are for play. Real supernovae eject a mixture of elements, and most low-mass stars take a different evolutionary path.
 
-A fully resolved explosion releases 2,048 gravitating parcels. Simultaneous explosions share the available GPU body slots. Under pressure, fewer, heavier parcels carry the same mass. An exhausted star keeps its mass and retries if the pool is full. Touching gas parcels stick, and a cloud that collects 0.08 reference masses ignites as a new burning star. Gravity and encounters determine how much gas gathers, escapes, or feeds a compact remnant.
+A fully resolved explosion releases 2,048 gravitating gas parcels. Simultaneous explosions share the available GPU body slots. Under pressure, fewer, heavier parcels carry the same mass. An exhausted star keeps its mass and retries if the pool is full. Touching gas parcels stick, and a cloud that collects 0.08 reference masses condenses into a star. It begins burning above 0.20 reference masses. Gravity and encounters determine how much gas gathers, escapes, or feeds a compact remnant.
 
 ## Encounters and jets
 
 | Encounter | Outcome |
 | --- | --- |
-| Two burning stars | Slow contacts merge. Fast hits exchange mass or strip a third star. Even a narrowly missed surface contact, within 1.2 combined radii, can cause a slow tidal capture or a fast stripping event. A collision product reaching 20 reference masses collapses directly into a black hole. |
-| A neutron star and a burning star | The neutron star usually tears off a second ordinary star. A star over 1.5 times the neutron star's mass can split the neutron star in two if the impact speed exceeds twice the mutual escape speed. The fragments retain their parent's composition or compact identity. Without a spare slot the pair rebounds. |
-| Two neutron stars | They merge into one neutron star below 2.4 reference masses, or one black hole at or above that mass. Accreted gas can also push a neutron star over the limit. |
+| Two burning stars | Slow contacts can merge up to the 20-reference-mass limit. Pairs above that limit and fast hits exchange mass and spin, or sometimes produce a third burning star when a slot is free. A pass within 1.2 combined radii can also lead to a tidal capture or stripping. All products of these encounters are burning stars. |
+| A neutron star and a burning star | At or above 2.4 combined reference masses, a contact at or below their mutual escape speed merges into a black hole. Other direct impacts can strip a piece off the ordinary star. A star over 1.5 times the neutron star's mass can split the neutron star in two if the impact speed exceeds twice the mutual escape speed. The fragments retain their parent's composition or compact identity. If a disruption has no spare slot, the pair rebounds. |
+| Two neutron stars | They merge into one neutron star below 2.4 reference masses, or one black hole at or above that mass. |
+| Gas and a star or neutron star | Gas can accrete up to the ordinary star's size limit or below the neutron star's collapse threshold. Above those limits the bodies separate and retain their mass. |
 | Any contact with a black hole | A single black hole takes the combined mass and angular momentum. A subsequent jet is a separate event. |
 
 Nearby bodies can absorb a slow incoming or comoving particle from up to 2.4 combined interaction radii if it is at most 20% of the absorber's mass and roughly 0.13 reference masses or less. This models accretion of small ejecta and gas. Mergers carry the incoming orbital angular momentum into the survivor's spin. Rebounds and splits retain most of the available relative motion, and spin changes the direction of a close encounter within a bounded range.
 
 Spinning black holes emit small, already-bound hydrogen stars in two 20° cones around the spin axis. Each successful draw produces one star of fixed target mass for the jet profile. The hole supplies the mass and spin and recoils. Larger holes emit more often. The binary and active-galaxy scenarios retain their prominent plumes.
 
-The toy model also gives black holes a size-triggered burst. When the physical horizon grows or shrinks through the radius of the smallest newly ignited star (about 0.133 reference stellar radii), the entire hole becomes **4,096 burning hydrogen stars**. Each takes 1/4,096 of its mass and inherits its full spin magnitude. Their launch directions and spin axes are randomized separately over the sphere. Pairing the directions preserves the moving center of mass and total spin. A waiting hole pauses its jets until 4,095 additional body slots are available. The giant nuclei seeded above the threshold continue their evolution until they cross it.
+The toy model also gives black holes a size-triggered burst. When the physical horizon grows or shrinks through the radius of a newly condensed star at 0.08 reference masses (about 0.133 reference stellar radii), the entire hole becomes **4,096 hydrogen star particles**. Each takes 1/4,096 of its mass and inherits its full spin magnitude. Their launch directions and spin axes are randomized separately over the sphere. Pairing the directions preserves the moving center of mass and total spin. A waiting hole pauses its jets until 4,095 additional body slots are available. The giant nuclei seeded above the threshold continue their evolution until they cross it.
 
 Ordinary stars render as crisp discs from red through white, and neutron stars render as solid blue discs. Their projected physical radius takes over as you move close enough to resolve them. Unresolved stars keep a small screen footprint. Hollow violet rings mark black holes. The model uses a neutron-star radius of about 12 km and a black-hole horizon of about 2.95 km per solar mass in relative units. The markers and the effective radii used to detect compact encounters are enlarged at galaxy scale. Near misses spark and stellar impacts and supernovae flash yellow. [Compact-object size comparison (NASA-hosted workshop)](https://assets.science.nasa.gov/content/dam/science/astro/programs/physics-of-the-cosmos/events/2025/fourth-tdamm-workshop/presentations/oct-27/TDAMM-Dave-Russell.pdf#page=9)
 

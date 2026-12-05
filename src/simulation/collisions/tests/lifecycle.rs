@@ -37,7 +37,7 @@ fn growing_horizon_waits_for_all_4096_stars_and_preserves_randomized_spin() {
     let mut alignment = 0.;
     for star in &stars {
         assert_eq!((star.kind, star.hydrogen, star.burst_pending), (BURNING, 1., 0));
-        assert!(star.burn_rate > 0. && star.velocity_radius[3] > 0.);
+        assert!(star.burn_rate < 0. && star.velocity_radius[3] > 0.);
         assert_eq!(star.position_mass[3], parent.position_mass[3] / 4096.);
         let launch = std::array::from_fn(|j| f64::from(star.velocity_radius[j] - parent.velocity_radius[j]));
         let spin = star.spin.map(f64::from);
@@ -109,6 +109,84 @@ fn dying(rules: StellarRules, x: f32, mass: f32) -> Body {
     body
 }
 
+#[test]
+fn lifetime_override_rescales_seeded_stars_by_mass_without_resetting_their_fuel() {
+    use crate::simulation::InitialScene;
+
+    let rules = StellarRules::new(2.7e-8);
+    let mut scene = InitialScene::new(rules.reference_mass, 4);
+    scene.bodies.extend([0.20, 0.25, 1.0, 8.0].map(|mass| star(rules, 0., 0., 0., mass)));
+    let original = scene.bodies.clone();
+    assert_eq!(original[0].burn_rate, 0.);
+    assert!(original[1].burn_rate < original[2].burn_rate / 25.);
+    assert!(original[2].burn_rate < original[3].burn_rate);
+    assert!((INITIAL_HYDROGEN / original[2].burn_rate - DEFAULT_STAR_LIFETIME).abs() < 0.001);
+
+    scene.set_star_lifetime(DEFAULT_STAR_LIFETIME * 2.);
+    for (before, after) in original.iter().zip(&scene.bodies) {
+        assert_eq!(after.hydrogen, before.hydrogen);
+        assert_eq!(after.velocity_radius, before.velocity_radius);
+        assert_eq!(after.burn_rate, before.burn_rate * 0.5);
+    }
+}
+
+#[test]
+fn gpu_uses_the_lifetime_for_new_stars_and_keeps_particles_out_of_supernovae() {
+    let Some((device, queue)) = gpu() else { return; };
+    let mut rules = StellarRules::new(2.7e-8);
+    rules.star_lifetime = 1440.;
+    let mut cloud = star(rules, 0., 0., 0., 2.);
+    cloud.kind = HYDROGEN_CLOUD;
+    cloud.burn_rate = 0.;
+    cloud.hydrogen = 1.;
+    let mut small = dying(rules, 1., 0.1);
+    small.hydrogen = 0.;
+    let mut particle = dying(rules, 2., 6.);
+    particle.burn_rate = -1.;
+    let input = [cloud, small, particle, dying(rules, 3., 2.), Body::zeroed()];
+    let (out, _) = step(&device, &queue, &input, rules, 0);
+    assert_eq!((out[0].kind, out[1].kind, out[2].kind, out[3].kind), (BURNING, BURNING, BURNING, NEUTRON));
+    assert!((out[0].burn_rate / rules.fuel_rate(cloud.position_mass[3]) - 1.).abs() < 1e-6);
+    assert_eq!((out[1].hydrogen, out[2].hydrogen), (small.hydrogen, particle.hydrogen));
+
+    let mut other = particle;
+    other.position_mass[0] += 0.0001;
+    let (merged, _) = step(&device, &queue, &[particle, other, Body::zeroed()], rules, 1);
+    assert_eq!(merged[0].kind, BURNING);
+    assert!(merged[0].burn_rate < 0.);
+    assert_eq!(merged[0].hydrogen, particle.hydrogen);
+}
+
+#[test]
+fn long_lifetimes_accumulate_fuel_burn_across_steps() {
+    use crate::simulation::{InitialScene, Simulation};
+
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let mut scene = InitialScene::new(rules.reference_mass, 1);
+    scene.bodies.push(star(rules, 0., 0., 0., 0.25));
+    let lifetime_steps = 3;
+    scene.set_star_lifetime(DEFAULT_STAR_LIFETIME * lifetime_steps as f32);
+    let sim = Simulation::new(&device, &queue, &scene, CollisionStats::initial(&scene.bodies));
+    let body_size = std::mem::size_of::<Body>() as u64;
+    let checkpoints = readback_buffer(&device, 2 * body_size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    sim.step(&mut encoder);
+    encoder.copy_buffer_to_buffer(&sim.bodies, 0, &checkpoints, 0, body_size);
+    for _ in 1..lifetime_steps {
+        sim.step(&mut encoder);
+    }
+    encoder.copy_buffer_to_buffer(&sim.bodies, 0, &checkpoints, body_size, body_size);
+    queue.submit([encoder.finish()]);
+
+    let samples = readback::<Body>(&device, &checkpoints);
+    let original = scene.bodies[0];
+    let expected = original.hydrogen - crate::simulation::DT as f32 * lifetime_steps as f32 * original.burn_rate;
+    assert_eq!(samples[0].hydrogen, original.hydrogen);
+    assert!(samples[1].hydrogen < original.hydrogen);
+    assert!((samples[1].hydrogen - expected).abs() < f32::EPSILON);
+}
+
 fn neutron(rules: StellarRules, mass: f32) -> Body {
     let mut body = Body::new([0.; 3], [0.; 3], mass * rules.reference_mass);
     body.kind = NEUTRON;
@@ -153,7 +231,8 @@ fn ejecta_recombine_and_the_next_generation_burns() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);
     let mut scene = InitialScene::new(rules.reference_mass, 1);
-    scene.bodies.push(dying(rules, 0., 3.2));
+    // A heavier progenitor supplies enough hydrogen for its ejecta to clear the fusion threshold.
+    scene.bodies.push(dying(rules, 0., 7.5));
     let sim = Simulation::new(&device, &queue, &scene, CollisionStats::initial(&scene.bodies));
     let result = readback_buffer(&device, sim.bodies.size());
     for _ in 0..8 {
@@ -167,8 +246,9 @@ fn ejecta_recombine_and_the_next_generation_burns() {
     queue.submit([encoder.finish()]);
     let out = readback::<Body>(&device, &result);
     assert_eq!(out[0].kind, NEUTRON);
-    assert!(out.iter().any(|b| b.kind == BURNING && b.hydrogen > 0.98 && b.hydrogen < 1.0 && b.burn_rate > 0.0),
-        "expected at least one newly ignited, hydrogen-burning star");
+    let stars: Vec<_> = out.iter().filter(|b| b.kind == BURNING && b.position_mass[3] > 0.).collect();
+    assert!(stars.iter().any(|b| b.hydrogen > 0.98 && b.hydrogen < 1.0 && b.burn_rate > 0.0),
+        "expected at least one newly ignited, hydrogen-burning star, got {stars:?}");
     let total: f64 = out.iter().map(|b| f64::from(b.position_mass[3])).sum();
     assert!((total / f64::from(scene.bodies[0].position_mass[3]) - 1.0).abs() < 2e-5);
 }
@@ -182,6 +262,13 @@ fn neutron_mergers_and_disruptions_preserve_product_types_and_momentum() {
         let (out, _) = step(&device, &queue, &input, rules, 1);
         assert_conserved(&input, &out, 1, rules.reference_mass);
         assert_eq!(out[0].kind, kind);
+    }
+    let heavy_star = star(rules, 0.0001, 0., 0., 1.6);
+    let compact = neutron(rules, 1.);
+    for pair in [[compact, heavy_star], [heavy_star, compact]] {
+        let (out, _) = step(&device, &queue, &pair, rules, 1);
+        assert_conserved(&pair, &out, 1, rules.reference_mass);
+        assert_eq!(out[0].kind, BLACK_HOLE);
     }
     for (mass, torn) in [(1.0, BURNING), (2.0, NEUTRON)] {
         let mut incoming = star(rules, 0.01, 0., -0.6, mass);
@@ -206,6 +293,82 @@ fn neutron_mergers_and_disruptions_preserve_product_types_and_momentum() {
     let (out, _) = step(&device, &queue, &capture, rules, 1);
     assert_conserved(&capture, &out, 1, rules.reference_mass);
     assert_eq!(out[0].kind, BLACK_HOLE);
+}
+
+#[test]
+fn over_limit_stars_exchange_or_split_while_a_legal_merger_stays_a_star() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let make_pair = |mass: f32| {
+        let mut a = star(rules, 0., 0., 0.004, mass);
+        let mut b = star(rules, 0.0004, 0., 0., mass);
+        rules.ignite(&mut a, 0.48);
+        rules.ignite(&mut b, 0.72);
+        a.spin[0] = 1e-11;
+        [a, b]
+    };
+    let legal = make_pair(10.);
+    let (out, _) = step(&device, &queue, &legal, rules, 1);
+    assert_conserved(&legal, &out, 1, rules.reference_mass);
+    assert_eq!(out[0].kind, BURNING);
+    assert!((out[0].position_mass[3] / rules.stellar_mass_limit - 1.).abs() < 1e-6);
+
+    let heavy = make_pair(11.);
+    for (pair, survivors) in [
+        (vec![heavy[0], heavy[1], Body::zeroed()], 2), // Roll declines fragmentation.
+        (vec![Body::zeroed(), heavy[0], heavy[1]], 3), // Roll accepts fragmentation.
+        (vec![heavy[0], heavy[1]], 2),
+        (make_pair(20.).to_vec(), 2), // Full stars can still trade material and spin.
+    ] {
+        let (out, _) = step(&device, &queue, &pair, rules, 1);
+        assert_conserved(&pair, &out, survivors, rules.reference_mass);
+        assert!(out.iter().filter(|b| b.position_mass[3] > 0.).all(|b|
+            b.kind == BURNING && b.position_mass[3] <= rules.stellar_mass_limit + 1e-12));
+        assert!(out.iter().filter(|b| b.position_mass[3] > 0. && b.hydrogen > 0.48).any(|b| b.spin[0] > 0.));
+        if survivors == 2 {
+            assert!(out[0].hydrogen > pair[0].hydrogen && out[1].hydrogen < pair[1].hydrogen);
+        }
+    }
+}
+
+#[test]
+fn fast_hits_and_stellar_captures_obey_the_size_limit() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let primary = star(rules, 0., 0., 0., 19.98);
+    let fast = star(rules, 0.01, 0., -0.6, 0.7);
+    let mut tiny = star(rules, 0., 0., 0., 0.04);
+    tiny.position_mass[0] = 1.8 * (primary.velocity_radius[3] + tiny.velocity_radius[3]);
+    let a = star(rules, 0., 0., 0., 11.);
+    let b = star(rules, 0.00025, 2.2 * a.velocity_radius[3], -0.015, 11.);
+    for pair in [[fast, primary], [primary, tiny], [a, b]] {
+        let (out, _) = step(&device, &queue, &pair, rules, 1);
+        assert_conserved(&pair, &out, 2, rules.reference_mass);
+        assert!(out.iter().all(|b| b.kind == BURNING && b.position_mass[3] <= rules.stellar_mass_limit + 1e-12));
+    }
+}
+
+#[test]
+fn gas_ignites_as_a_star_only_within_the_size_limit_and_cannot_collapse_a_neutron_star() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let gas = |mass: f32| {
+        let mut cloud = star(rules, 0., 0., 0., mass);
+        cloud.kind = HYDROGEN_CLOUD;
+        cloud.hydrogen = 1.;
+        cloud
+    };
+    for (mass, kind) in [(20., BURNING), (24., HYDROGEN_CLOUD)] {
+        let (out, _) = step(&device, &queue, &[gas(mass)], rules, 0);
+        assert_eq!(out[0].kind, kind);
+    }
+    for (mass, survivors) in [(2.3, 1), (2.36, 2)] {
+        let pair = [neutron(rules, mass), gas(0.06)];
+        let (out, _) = step(&device, &queue, &pair, rules, 1);
+        assert_conserved(&pair, &out, survivors, rules.reference_mass);
+        assert_eq!(out[0].kind, NEUTRON);
+        assert_eq!(CollisionStats::initial(&out).black_holes, 0);
+    }
 }
 
 #[test]

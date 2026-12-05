@@ -164,18 +164,7 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
     assert!(exchange[0].position_mass[3] < grazing[0].position_mass[3]);
     assert!(exchange[1].position_mass[3] > grazing[1].position_mass[3]);
 
-    let below_collapse = [new_star(0.0, 0.0, 0.0, 7.5), new_star(0.0004, 0.0, 0.0, 7.5)];
-    let (still_a_star, _) = step(&device, &queue, &below_collapse, rules, 1);
-    assert_conserved(&below_collapse, &still_a_star, 1, rules.reference_mass);
-    assert!(still_a_star[0].velocity_radius[3] > 0.0);
-
-    let heavy = [new_star(0.0, 0.0, 0.0, 11.0), new_star(0.0004, 0.0, 0.0, 11.0)];
-    let (collapsed, _) = step(&device, &queue, &heavy, rules, 1);
-    assert_conserved(&heavy, &collapsed, 1, rules.reference_mass);
-    let hole = collapsed[0];
-    let expected_radius = -1.35 * rules.reference_radius * (22.0 / 20.0);
-    assert!((hole.velocity_radius[3] - expected_radius).abs() < 1e-9);
-    assert_eq!(hole.appearance, [0.0; 4]);
+    let hole = black_hole(rules, 0., 0., 1.1);
     // This off-center pass only captures the star with the larger radius.
     for mut intruder in [new_star(0.01, hole.position_mass[1] + 0.00030, -0.60, 1.0), hole] {
         intruder.position_mass[0] = 0.01;
@@ -183,6 +172,7 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
         let capture = [hole, intruder, Body::zeroed()];
         let (captured, light) = step(&device, &queue, &capture, rules, 1);
         assert_conserved(&capture, &captured, 1, rules.reference_mass);
+        assert_eq!((captured[0].kind, captured[0].appearance), (BLACK_HOLE, [0.0; 4]));
         assert!(captured[0].velocity_radius[3] < hole.velocity_radius[3]);
         assert!(light.iter().all(|l| l[3] == 0.0));
     }
@@ -362,6 +352,7 @@ fn gpu_jets_grow_with_mass_and_eject_tiny_stars_along_both_poles() {
         assert_eq!(mass, before.position_mass[3] - hole.position_mass[3]);
         assert!((mass / rules.minimum_mass - 1.0).abs() < 0.001);
         assert_eq!((star.kind, star.hydrogen), (BURNING, 1.0));
+        assert!(star.burn_rate < 0.0);
         assert!(mass < 0.01 * before.position_mass[3]);
         assert_conserved(&[before], &[hole, *star], 2, rules.reference_mass);
 

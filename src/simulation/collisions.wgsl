@@ -13,6 +13,9 @@ struct Params {
     minimum_mass: f32,
     jet_profile: u32,
     gravity_softening: f32,
+    stellar_mass_limit: f32,
+    star_lifetime: f32,
+    burn_interval: u32,
 }
 
 struct Counters {
@@ -188,10 +191,9 @@ fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, mats: arr
         mix(style_a, style_b, 0.5), spin * weights.z, mats[2]);
 }
 
-fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, transfer: f32) {
-    let a_donates = impact.masses.x <= impact.masses.y;
-    let donor = min(impact.masses.x, impact.masses.y);
-    let transferred = select(transfer, -transfer, a_donates);
+// Each component is the mass sent to the other body.
+fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, exchange: vec2<f32>) {
+    let transferred = exchange.y - exchange.x;
     let first_mass = impact.masses.x + transferred;
     let second_mass = impact.masses.y - transferred;
     let fractions = vec2(first_mass, second_mass) / (first_mass + second_mass);
@@ -212,15 +214,14 @@ fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, transfer:
     let h_b = bodies[second].hydrogen;
     var mat_a = material(bodies[first]);
     var mat_b = material(bodies[second]);
-    if transfer > 0.0 {
-        mat_a = stellar_product(first_mass, select(mix(h_a, h_b, transfer / first_mass), h_a, a_donates));
-        mat_b = stellar_product(second_mass, select(h_b, mix(h_b, h_a, transfer / second_mass), a_donates));
-    }
+    mat_a.hydrogen = mix(h_a, h_b, exchange.y / first_mass);
+    mat_b.hydrogen = mix(h_b, h_a, exchange.x / second_mass);
     let radius_a = abs(product_radius(first_mass, mat_a));
     let radius_b = abs(product_radius(second_mass, mat_b));
     let gap = normal * (1.02 * (radius_a + radius_b));
     let correction = impact.orbital_angular - reduced_mass * cross(gap, outgoing);
-    let carried = select(impact.spins.second, -impact.spins.first, a_donates) * (transfer / donor);
+    let carried = impact.spins.second * (exchange.y / impact.masses.y) -
+        impact.spins.first * (exchange.x / impact.masses.x);
     let inertia_a = moment_of_inertia(first_mass, radius_a);
     let inertia_b = moment_of_inertia(second_mass, radius_b);
     // Apply the orbital change to each spin directly. The large body's
@@ -295,24 +296,30 @@ fn strip_stars(first: u32, second: u32, impact: Impact) -> u32 {
     let m = impact.masses;
     let stripped = min(0.28 * (m.x + m.y), 2.0 * (min(m.x, m.y) - p.minimum_mass));
     if stripped < p.minimum_mass { return NO_CONTACT; }
+    let mass = vec3(m - 0.5 * stripped, stripped);
+    if any(mass > vec3(p.stellar_mass_limit)) { return NO_CONTACT; }
     let third = take_vacant_slot();
     if third == NO_CONTACT { return NO_CONTACT; }
-    let h = vec2(bodies[first].hydrogen, bodies[second].hydrogen);
-    let mass = vec3(m - 0.5 * stripped, stripped);
-    split_three(first, second, third, mass, array(stellar_product(mass.x, h.x),
-        stellar_product(mass.y, h.y), stellar_product(stripped, 0.5 * (h.x + h.y))), impact);
+    let a = material(bodies[first]);
+    let b = material(bodies[second]);
+    let fragment = Material(BURNING, 0.5 * (a.hydrogen + b.hydrogen), a.particle && b.particle);
+    split_three(first, second, third, mass, array(a, b, fragment), impact);
     return third;
 }
 
 fn merged_material(a: Body, b: Body) -> Material {
     let total = a.position_mass.w + b.position_mass.w;
-    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE { return Material(BLACK_HOLE, 0.0); }
-    if a.kind == NEUTRON || b.kind == NEUTRON { return compact_product(total); }
+    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE { return Material(BLACK_HOLE, 0.0, false); }
+    if a.kind == NEUTRON || b.kind == NEUTRON {
+        if a.kind == HYDROGEN_CLOUD || b.kind == HYDROGEN_CLOUD { return Material(NEUTRON, 0.0, false); }
+        return compact_product(total);
+    }
     let h = mix(a.hydrogen, b.hydrogen, b.position_mass.w / total);
     if a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD && total < IGNITION_MASS_RATIO * p.reference_mass {
-        return Material(HYDROGEN_CLOUD, h);
+        return Material(HYDROGEN_CLOUD, h, false);
     }
-    return stellar_product(total, h);
+    let particle = (a.burn_rate < 0.0 || b.burn_rate < 0.0) && a.burn_rate <= 0.0 && b.burn_rate <= 0.0;
+    return Material(BURNING, h, particle);
 }
 
 fn coalesce(first: u32, second: u32, impact: Impact) -> u32 {
@@ -346,7 +353,7 @@ fn disrupt_star_and_neutron(first: u32, second: u32, impact: Impact, severity: f
     let stripped = 0.32 * donor.position_mass.w;
     let third = take_vacant_slot();
     if third == NO_CONTACT {
-        rebound(first, second, impact, escape_speed, 0.0);
+        rebound(first, second, impact, escape_speed, vec2(0.0));
         return NO_CONTACT;
     }
     let mass = vec3(impact.masses - select(vec2(0., stripped), vec2(stripped, 0.), donor_first), stripped);
@@ -354,28 +361,59 @@ fn disrupt_star_and_neutron(first: u32, second: u32, impact: Impact, severity: f
     return third;
 }
 
-fn resolve_pair(first: u32, second: u32, impact: Impact) -> u32 {
-    let a = bodies[first];
-    let b = bodies[second];
-    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE { return coalesce(first, second, impact); }
-    if a.kind == HYDROGEN_CLOUD || b.kind == HYDROGEN_CLOUD { return coalesce(first, second, impact); }
-    flash(impact.center);
+fn mutual_escape_squared(impact: Impact) -> f32 {
+    return 2.0 * (impact.masses.x + impact.masses.y) / (impact.radii.x + impact.radii.y);
+}
+
+fn resolve_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, bound: bool) -> u32 {
+    let over_limit = impact.masses.x + impact.masses.y > p.stellar_mass_limit;
+    if bound && !over_limit { return coalesce(first, second, impact); }
+
     let speed_squared = dot(impact.relative, impact.relative);
-    let escape_squared = 2.0 * (impact.masses.x + impact.masses.y) / (impact.radii.x + impact.radii.y);
-    if a.kind == NEUTRON && b.kind == NEUTRON { return coalesce(first, second, impact); }
-    if a.kind == NEUTRON || b.kind == NEUTRON {
-        return disrupt_star_and_neutron(first, second, impact, speed_squared / escape_squared, sqrt(escape_squared));
-    }
-    if speed_squared <= escape_squared { return coalesce(first, second, impact); }
-    let directness = clamp(-dot(impact.relative, impact.normal) * inverseSqrt(speed_squared), 0.0, 1.0);
-    if directness >= 0.65 && third_star_roll(first, second) < THIRD_STAR_CHANCE {
+    let directness = clamp(-dot(impact.relative, impact.normal) * inverseSqrt(max(speed_squared, 1e-20)), 0.0, 1.0);
+    if (bound || directness >= 0.65) && third_star_roll(first, second) < THIRD_STAR_CHANCE {
         let third = strip_stars(first, second, impact);
         if third != NO_CONTACT { return third; }
     }
     let donor = min(impact.masses.x, impact.masses.y);
     let transfer = max(0.0, min(donor - p.minimum_mass, donor * mix(0.04, 0.18, directness)));
-    rebound(first, second, impact, sqrt(escape_squared), transfer);
+    let room = max(vec2(0.0), vec2(p.stellar_mass_limit) - impact.masses);
+    let requested = select(-transfer, transfer, impact.masses.x <= impact.masses.y);
+    let net = clamp(requested, -room.x, room.y);
+    // Even when neither star can grow, equal amounts can trade places along with their spin.
+    let swap = select(0.0, 0.05 * donor, over_limit);
+    rebound(first, second, impact, escape_speed, vec2(swap) + max(vec2(0.0), vec2(net, -net)));
     return NO_CONTACT;
+}
+
+fn resolve_gas_contact(first: u32, second: u32, impact: Impact, kind_a: u32, kind_b: u32) -> u32 {
+    let total = impact.masses.x + impact.masses.y;
+    let neutron = kind_a == NEUTRON || kind_b == NEUTRON;
+    if select(total <= p.stellar_mass_limit, total < neutron_mass_limit(), neutron) {
+        return coalesce(first, second, impact);
+    }
+    rebound(first, second, impact, sqrt(mutual_escape_squared(impact)), vec2(0.0));
+    return NO_CONTACT;
+}
+
+fn resolve_pair(first: u32, second: u32, impact: Impact, captured: bool) -> u32 {
+    let kind_a = bodies[first].kind;
+    let kind_b = bodies[second].kind;
+    if kind_a == BLACK_HOLE || kind_b == BLACK_HOLE { return coalesce(first, second, impact); }
+    if kind_a == HYDROGEN_CLOUD || kind_b == HYDROGEN_CLOUD {
+        return resolve_gas_contact(first, second, impact, kind_a, kind_b);
+    }
+    if !captured { flash(impact.center); }
+    let speed_squared = dot(impact.relative, impact.relative);
+    let escape_squared = mutual_escape_squared(impact);
+    if kind_a == NEUTRON && kind_b == NEUTRON { return coalesce(first, second, impact); }
+    if kind_a == NEUTRON || kind_b == NEUTRON {
+        if captured || (impact.masses.x + impact.masses.y >= neutron_mass_limit() && speed_squared <= escape_squared) {
+            return coalesce(first, second, impact);
+        }
+        return disrupt_star_and_neutron(first, second, impact, speed_squared / escape_squared, sqrt(escape_squared));
+    }
+    return resolve_stars(first, second, impact, sqrt(escape_squared), captured || speed_squared <= escape_squared);
 }
 
 fn population(body: Body) -> vec4<u32> {
@@ -411,8 +449,8 @@ fn resolve_accretion(first: u32, second: u32, a: Motion, b: Motion) {
     let time = accretion_time(a, b, delta, sweep, radii) * p.dt;
     let before = population(bodies[first]) + population(bodies[second]);
     let impact = impact_at(first, second, a, b, time);
-    coalesce(first, second, impact);
-    count_result(first, second, NO_CONTACT, before);
+    let third = resolve_pair(first, second, impact, true);
+    count_result(first, second, third, before);
 }
 
 fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
@@ -433,8 +471,8 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
         let impact = impact_at(first, second, a, b, time);
         let before = vec4(2u, 0u, 0u, 0u);
         if speed_sq < 0.35 * escape_sq {
-            let merged = coalesce(first, second, impact);
-            count_result(first, second, merged, before);
+            let third = resolve_stars(first, second, impact, sqrt(escape_sq), true);
+            count_result(first, second, third, before);
             flash(impact.center);
             return;
         }
@@ -494,7 +532,7 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
                 } else {
                     let before = population(bodies[index]) + population(bodies[other]);
                     let impact = impact_at(index, other, path, paths[other], candidate_time(path, paths[other]) * p.dt);
-                    let third = resolve_pair(index, other, impact);
+                    let third = resolve_pair(index, other, impact, false);
                     count_result(index, other, third, before);
                 }
             }

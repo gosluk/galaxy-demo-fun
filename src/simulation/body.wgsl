@@ -8,7 +8,7 @@ struct Body {
     kind: u32,
     hydrogen: f32,
     base_radius: f32,
-    burn_rate: f32,
+    burn_rate: f32, // Hydrogen per simulated second. Negative marks an emitted particle.
 }
 
 const BURNING = 0u;

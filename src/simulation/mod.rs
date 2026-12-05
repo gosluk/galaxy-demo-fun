@@ -23,6 +23,9 @@ pub(crate) const BLACK_HOLE: u32 = 1;
 pub(crate) const NEUTRON: u32 = 2;
 pub(crate) const HYDROGEN_CLOUD: u32 = 3;
 pub(crate) const INITIAL_HYDROGEN: f32 = 0.72;
+pub(crate) const DEFAULT_STAR_LIFETIME: f32 = 2880.0;
+// Slow burn updates fit within the collision pass's u32 step counter.
+pub(crate) const MAX_STAR_LIFETIME: f32 = DEFAULT_STAR_LIFETIME * (1u32 << 30) as f32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -35,7 +38,7 @@ pub struct Body {
     pub kind: u32,
     pub hydrogen: f32, // Mass fraction. In ordinary matter helium is its complement.
     pub base_radius: f32, // Fresh stellar radius or physical compact radius.
-    pub burn_rate: f32, // Hydrogen fraction consumed per simulated second.
+    pub burn_rate: f32, // Hydrogen per simulated second. Negative marks an emitted particle.
 }
 
 impl Body {
@@ -90,6 +93,13 @@ impl InitialScene {
 
     pub fn ignite(&self, star: &mut Body, hydrogen: f32) {
         self.stellar_rules.ignite(star, hydrogen);
+    }
+
+    pub fn set_star_lifetime(&mut self, seconds: f32) {
+        self.stellar_rules.star_lifetime = seconds;
+        for star in self.bodies.iter_mut().filter(|body| body.burn_rate > 0.0) {
+            star.burn_rate = self.stellar_rules.fuel_rate(star.position_mass[3]);
+        }
     }
 
     pub fn horizon_radius(&self, mass: f32) -> f32 {
