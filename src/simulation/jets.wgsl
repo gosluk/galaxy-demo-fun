@@ -92,4 +92,5 @@ fn emit_jet(index: u32, seed: u32) {
     bodies[slot] = remnant(center + gap * (1.0 - fraction), velocity + launch * (1.0 - fraction),
         ejected, style, star_spin, newborn);
     atomicAdd(&counters.stars, 1u);
+    atomicAdd(&counters.star_particles, 1u);
 }

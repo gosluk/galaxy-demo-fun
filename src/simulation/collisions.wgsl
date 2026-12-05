@@ -30,6 +30,7 @@ struct Counters {
     resolved: atomic<u32>,
     neutron_stars: atomic<u32>,
     gas_clouds: atomic<u32>,
+    star_particles: atomic<u32>,
     colliders: atomic<u32>,
     exhausted: atomic<u32>,
     bursting_holes: atomic<u32>,
@@ -466,23 +467,36 @@ fn resolve_pair(first: u32, second: u32, impact: Impact, captured: bool) -> u32 
     return resolve_stars(first, second, impact, sqrt(escape_squared), captured || speed_squared <= escape_squared);
 }
 
-fn population(body: Body) -> vec4<u32> {
-    if body.position_mass.w == 0.0 || body.velocity_radius.w == 0.0 { return vec4(0u); }
-    return vec4(u32(body.kind == BURNING), u32(body.kind == BLACK_HOLE),
-        u32(body.kind == NEUTRON), u32(body.kind == HYDROGEN_CLOUD));
+struct Population {
+    bodies: vec4<u32>,
+    star_particles: u32,
 }
 
-fn change_population(change: vec4<u32>) {
+fn population(body: Body) -> Population {
+    if body.position_mass.w == 0.0 || body.velocity_radius.w == 0.0 { return Population(); }
+    return Population(vec4(u32(body.kind == BURNING), u32(body.kind == BLACK_HOLE),
+        u32(body.kind == NEUTRON), u32(body.kind == HYDROGEN_CLOUD)), u32(is_star_particle(body)));
+}
+
+fn add_population(a: Population, b: Population) -> Population {
+    return Population(a.bodies + b.bodies, a.star_particles + b.star_particles);
+}
+
+fn change_population(before: Population, after: Population) {
+    let change = after.bodies - before.bodies;
     if change.x != 0u { atomicAdd(&counters.stars, change.x); }
     if change.y != 0u { atomicAdd(&counters.black_holes, change.y); }
     if change.z != 0u { atomicAdd(&counters.neutron_stars, change.z); }
     if change.w != 0u { atomicAdd(&counters.gas_clouds, change.w); }
+    if before.star_particles != after.star_particles {
+        atomicAdd(&counters.star_particles, after.star_particles - before.star_particles);
+    }
 }
 
-fn count_result(first: u32, second: u32, third: u32, before: vec4<u32>) {
-    var after = population(bodies[first]) + population(bodies[second]);
-    if third != NO_CONTACT { after += population(bodies[third]); }
-    change_population(after - before);
+fn count_result(first: u32, second: u32, third: u32, before: Population) {
+    var after = add_population(population(bodies[first]), population(bodies[second]));
+    if third != NO_CONTACT { after = add_population(after, population(bodies[third])); }
+    change_population(before, after);
     atomicAdd(&counters.resolved, 1u);
 }
 
@@ -497,7 +511,7 @@ fn resolve_accretion(first: u32, second: u32, a: Motion, b: Motion) {
     let sweep = p.dt * (b.velocity_radius.xyz - a.velocity_radius.xyz);
     let radii = abs(a.velocity_radius.w) + abs(b.velocity_radius.w);
     let time = accretion_time(a, b, delta, sweep, radii) * p.dt;
-    let before = population(bodies[first]) + population(bodies[second]);
+    let before = add_population(population(bodies[first]), population(bodies[second]));
     let impact = impact_at(first, second, a, b, time);
     let third = resolve_pair(first, second, impact, true);
     count_result(first, second, third, before);
@@ -519,7 +533,7 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
         let speed_sq = dot(relative, relative);
         let escape_sq = 2.0 * (masses.x + masses.y) / distance;
         let impact = impact_at(first, second, a, b, time);
-        let before = vec4(2u, 0u, 0u, 0u);
+        let before = add_population(population(bodies[first]), population(bodies[second]));
         if speed_sq < 0.35 * escape_sq {
             let third = resolve_stars(first, second, impact, sqrt(escape_sq), true);
             count_result(first, second, third, before);
@@ -568,7 +582,7 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
     let path = paths[index];
     if path.start_mass.w <= 0.0 {
         if path.start_mass.w < 0.0 {
-            change_population(vec4(0u) - population(bodies[index]));
+            change_population(population(bodies[index]), Population());
             clear_body(index);
         }
         return;
@@ -587,7 +601,7 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
                 } else if (choice & CAPTURE_BIT) != 0u {
                     resolve_accretion(index, other, path, paths[other]);
                 } else {
-                    let before = population(bodies[index]) + population(bodies[other]);
+                    let before = add_population(population(bodies[index]), population(bodies[other]));
                     let impact = impact_at(index, other, path, paths[other], candidate_time(path, paths[other]) * p.dt);
                     let third = resolve_pair(index, other, impact, false);
                     count_result(index, other, third, before);

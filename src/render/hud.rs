@@ -1,8 +1,8 @@
 use crate::simulation::CollisionStats;
 use ab_glyph::{point, Font, FontRef, Glyph, ScaleFont};
 
-const WIDTH: u32 = 768;
-const HEIGHT: u32 = 160;
+const WIDTH: u32 = 384;
+const HEIGHT: u32 = 288;
 const FONT: &[u8] = include_bytes!("fonts/OpenSans-Semibold.ttf");
 
 #[derive(Default)]
@@ -37,6 +37,7 @@ struct Caption {
     stars: u32,
     black_holes: u32,
     neutron_stars: u32,
+    particles: u32,
     recent_collisions: u32,
 }
 
@@ -75,7 +76,11 @@ impl Hud {
     ) {
         let caption = Caption {
             viewport, multiplier, limited, following,
-            stars: stats.stars, black_holes: stats.black_holes, neutron_stars: stats.neutron_stars, recent_collisions,
+            stars: stats.stars - stats.star_particles,
+            black_holes: stats.black_holes,
+            neutron_stars: stats.neutron_stars,
+            particles: stats.star_particles + stats.gas_clouds,
+            recent_collisions,
         };
         if self.last.as_ref() == Some(&caption) { return; }
         self.rasterize(&caption);
@@ -92,25 +97,25 @@ impl Hud {
         let [width, height] = caption.viewport;
         let scale = (height as f32 / 1080.0).clamp(0.85, 1.6).min(width as f32 / 400.0);
         let em = scale * self.font.height_unscaled() / self.font.units_per_em().unwrap();
-        let heading = self.font.as_scaled(22.0 * em);
-        let detail = self.font.as_scaled(19.0 * em);
-        let speed = TextRun::new(&heading, &format!("{}x", caption.multiplier));
-        let limit = TextRun::new(&heading, "LIMIT");
-        let follow = TextRun::new(&heading, "FOLLOW");
-        let population = TextRun::new(&detail, &format!(
-            "{} Stars, {} Neutron Stars, {} Black Holes", caption.stars, caption.neutron_stars, caption.black_holes,
-        ));
-        let collisions = TextRun::new(&detail, &format!("{} Collisions 1s ago", caption.recent_collisions));
+        let heading = self.font.as_scaled(20.0 * em);
+        let detail = self.font.as_scaled(17.0 * em);
+        let mut rows = vec![TextRun::new(&heading, &format!("{}x", caption.multiplier))];
+        if caption.limited { rows.push(TextRun::new(&detail, "LIMIT")); }
+        if caption.following { rows.push(TextRun::new(&detail, "FOLLOW")); }
+        rows.extend([
+            TextRun::new(&detail, &format!("{} Stars", caption.stars)),
+            TextRun::new(&detail, &format!("{} Neutron Stars", caption.neutron_stars)),
+            TextRun::new(&detail, &format!("{} Black Holes", caption.black_holes)),
+            TextRun::new(&detail, &format!("{} Particles", caption.particles)),
+            TextRun::new(&detail, &format!("{} Collisions 1s ago", caption.recent_collisions)),
+        ]);
 
         let padding = (8.0 * scale).ceil();
-        let gap = 10.0 * scale;
-        let speed_slot = TextRun::new(&heading, "65536x").width;
-        let heading_width = follow.width + gap + limit.width + gap + speed_slot.max(speed.width);
-        let panel_width = (heading_width.max(population.width).max(collisions.width) + 2.0 * padding).ceil();
         let top = (padding + heading.ascent()).ceil();
-        let middle = (top + 26.0 * scale).round();
-        let bottom = (middle + 24.0 * scale).round();
-        let panel_height = (bottom - detail.descent() + padding).ceil();
+        let line_height = (18.5 * scale).ceil();
+        let text_width = rows.iter().map(|row| row.width).fold(0.0, f32::max);
+        let panel_width = (text_width + 2.0 * padding).ceil();
+        let panel_height = (top + (rows.len() - 1) as f32 * line_height - detail.descent() + padding).ceil();
 
         self.pixels.fill(0);
         // The panel is aligned to the texture's right edge. R holds glyph coverage and G the panel mask.
@@ -120,17 +125,9 @@ impl Hud {
             }
         }
         let right = WIDTH as f32 - padding;
-        let limit_right = right - speed_slot.max(speed.width) - gap;
-        let follow_right = limit_right - limit.width - gap;
-        speed.draw(&self.font, &mut self.pixels, right, top);
-        if caption.limited {
-            limit.draw(&self.font, &mut self.pixels, limit_right, top);
+        for (index, row) in rows.into_iter().enumerate() {
+            row.draw(&self.font, &mut self.pixels, right, top + index as f32 * line_height);
         }
-        if caption.following {
-            follow.draw(&self.font, &mut self.pixels, follow_right, top);
-        }
-        population.draw(&self.font, &mut self.pixels, right, middle);
-        collisions.draw(&self.font, &mut self.pixels, right, bottom);
     }
 }
 

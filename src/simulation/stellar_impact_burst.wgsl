@@ -49,7 +49,9 @@ fn prepare_stellar_burst(first: u32) -> StellarBurst {
     let tangent = basis * cos(phase) + cross(axis, basis) * sin(phase);
     let style = mix(parent_a.appearance, parent_b.appearance, impact.masses.y / total);
     // Contact resolution already counted the encounter and the two parent slots.
-    if claim.y > 0u { atomicAdd(&counters.stars, claim.y); }
+    let before = add_population(population(parent_a), population(parent_b));
+    let after = Population(vec4(count, 0u, 0u, 0u), select(0u, count, mat.particle));
+    change_population(before, after);
     return StellarBurst(impact.center, impact.velocity, axis, tangent, cross(axis, tangent),
         impact.angular, style, mat, shell, speed, mass, impact.remainder, first, second, claim.x, count, seed);
 }

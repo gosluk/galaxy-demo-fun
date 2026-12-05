@@ -21,6 +21,7 @@ pub struct CollisionStats {
     pub resolved: u32,
     pub neutron_stars: u32,
     pub gas_clouds: u32,
+    pub star_particles: u32,
 }
 
 impl CollisionStats {
@@ -29,7 +30,10 @@ impl CollisionStats {
         for body in bodies.iter().filter(|body| body.position_mass[3] > 0.0) {
             if body.velocity_radius[3] == 0.0 { continue; }
             match body.kind {
-                BURNING => stats.stars += 1,
+                BURNING => {
+                    stats.stars += 1;
+                    stats.star_particles += u32::from(body.activity < 0.0);
+                }
                 BLACK_HOLE => stats.black_holes += 1,
                 NEUTRON => stats.neutron_stars += 1,
                 HYDROGEN_CLOUD => stats.gas_clouds += 1,
@@ -189,7 +193,7 @@ impl Collisions {
             label: Some("Collision counters and live populations"),
             contents: bytemuck::cast_slice(&[
                 0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved,
-                initial_stats.neutron_stars, initial_stats.gas_clouds, 0, 0, 0, 0, 0, 0, 0,
+                initial_stats.neutron_stars, initial_stats.gas_clouds, initial_stats.star_particles, 0, 0, 0, 0, 0, 0, 0,
             ]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });

@@ -77,5 +77,8 @@ fn scatter_stars(first: u32, second: u32, impact: Impact, surface_escape: f32) {
         bodies[slot] = remnant(impact.center + offset + velocity * impact.remainder, velocity, mass, style, spin, mat);
     }
     // The caller counts the two reused slots and one resolved encounter.
-    if claim.y > 0u { atomicAdd(&counters.stars, claim.y); }
+    if claim.y > 0u {
+        atomicAdd(&counters.stars, claim.y);
+        if mat.particle { atomicAdd(&counters.star_particles, claim.y); }
+    }
 }

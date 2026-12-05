@@ -53,6 +53,7 @@ fn burst_hole(parent: u32, first_free: u32, lane: u32) {
     if lane == 0u {
         atomicSub(&counters.black_holes, 1u);
         atomicAdd(&counters.stars, BURST_STARS);
+        atomicAdd(&counters.star_particles, BURST_STARS);
         flash(hole.position_mass.xyz);
     }
     workgroupBarrier(); // All lanes finish reading this parent before the next event.

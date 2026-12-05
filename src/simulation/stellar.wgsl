@@ -99,7 +99,7 @@ fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
             let star = remnant(gas.position_mass.xyz, gas.velocity_radius.xyz, gas.position_mass.w,
                 gas.appearance, gas.spin.xyz, Material(BURNING, gas.hydrogen, false, 0.0));
             bodies[i] = star;
-            change_population(population(star) - population(gas));
+            change_population(population(gas), population(star));
         } else if gas.activity > 0.0 {
             bodies[i].activity = max(0.0, gas.activity - p.dt / 9.0);
         }
