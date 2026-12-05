@@ -2,6 +2,7 @@ use super::*;
 use crate::simulation::Body;
 use bytemuck::{Pod, Zeroable};
 
+mod cloud;
 mod lifecycle;
 mod magnetic;
 mod motion;
