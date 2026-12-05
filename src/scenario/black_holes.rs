@@ -7,6 +7,8 @@ pub(super) fn spinning_hole(scene: &InitialScene, orbit: State, mass: f32, axis:
     hole.velocity_radius[3] = -radius;
     hole.kind = crate::simulation::BLACK_HOLE;
     hole.base_radius = scene.horizon_radius(mass);
+    // Built-in jetting systems start with a supply of magnetized plasma.
+    hole.activity = 0.8;
     let magnitude = 0.45 * (0.4 * mass * radius) * (mass / radius).sqrt();
     let [x, y, z] = axis;
     let scale = magnitude / x.hypot(y).hypot(z);

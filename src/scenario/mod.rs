@@ -3,6 +3,7 @@ mod base;
 mod binaries;
 mod black_holes;
 mod discs;
+mod magnetar;
 mod orbits;
 mod polar_encounter;
 mod ringmaker;
@@ -26,6 +27,7 @@ pub const AVAILABLE: &[&Scenario] = &[
     &binaries::STAR_HOLE,
     &binaries::DOUBLE_HOLE,
     &active_galaxy::SCENARIO,
+    &magnetar::SCENARIO,
     &ringmaker::SCENARIO,
     &triple_encounter::SCENARIO,
 ];

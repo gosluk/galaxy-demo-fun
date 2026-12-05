@@ -1,18 +1,23 @@
 // Bulk composition only. For noncompact matter M_H = M*X and M_He = M*(1-X).
-struct Material { kind: u32, hydrogen: f32, particle: bool }
+struct Material { kind: u32, hydrogen: f32, particle: bool, field_state: f32 }
 
 const FRESH_HYDROGEN = 0.72;
 const PARCELS_PER_BURST = 2048u;
 const IGNITION_MASS_RATIO = 0.08;
 
-fn material(body: Body) -> Material { return Material(body.kind, body.hydrogen, body.burn_rate < 0.0); }
+fn material(body: Body) -> Material {
+    if body.kind == BURNING {
+        return Material(BURNING, body.hydrogen, is_star_particle(body), plasma_ionization(body));
+    }
+    return Material(body.kind, body.hydrogen, false, body.activity);
+}
 
 fn neutron_mass_limit() -> f32 {
     return 2.4 * p.reference_mass;
 }
 
 fn compact_product(mass: f32) -> Material {
-    return Material(select(NEUTRON, BLACK_HOLE, mass >= neutron_mass_limit()), 0.0, false);
+    return Material(select(NEUTRON, BLACK_HOLE, mass >= neutron_mass_limit()), 0.0, false, 0.0);
 }
 
 fn physical_base(mass: f32, kind: u32) -> f32 {
@@ -46,9 +51,10 @@ fn product_radius(mass: f32, mat: Material) -> f32 {
     return interaction_radius(mass, mat, physical_base(mass, mat.kind));
 }
 
-fn fuel_rate(mass: f32, mat: Material) -> f32 {
-    if mat.particle { return -1.0; }
-    if mat.kind != BURNING || mass <= 0.20 * p.reference_mass { return 0.0; }
+fn initial_activity(mass: f32, mat: Material) -> f32 {
+    if mat.kind != BURNING { return mat.field_state; }
+    if mat.particle { return -1.0 - mat.field_state; }
+    if mass <= 0.20 * p.reference_mass { return 0.0; }
     // Keep this curve in sync with StellarRules::fuel_rate.
     let ratio = min(mass, p.stellar_mass_limit) / p.reference_mass;
     let exponent = select(1.5, 2.4, ratio < 1.0);
@@ -60,7 +66,7 @@ fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>
     let radius = interaction_radius(mass, mat, base);
     return Body(vec4(position, mass), vec4(velocity, radius), select(style, vec4(0.0), radius < 0.0),
         spin, select(0u, BURST_JUST_ARMED, mat.kind == BLACK_HOLE && base >= hole_burst_radius()),
-        mat.kind, mat.hydrogen, base, fuel_rate(mass, mat));
+        mat.kind, mat.hydrogen, base, initial_activity(mass, mat));
 }
 
 @compute @workgroup_size(128)
@@ -69,6 +75,8 @@ fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
     // Birth slots were vacant in this step's snapshot. Start their clocks next step.
     if i >= p.capacity || paths[i].start_mass.w <= 0.0 { return; }
     if bodies[i].kind == BLACK_HOLE {
+        // The field is supplied by surrounding plasma and disperses between captures.
+        bodies[i].activity = max(0.0, bodies[i].activity - p.dt / 45.0);
         // A triggering capture resolves as one hole for this step. An older
         // pending event survives further accretion even in a crowded core.
         if bodies[i].burst_pending == BURST_JUST_ARMED {
@@ -87,13 +95,19 @@ fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
         if gas.position_mass.w >= IGNITION_MASS_RATIO * p.reference_mass &&
             gas.position_mass.w <= p.stellar_mass_limit {
             let star = remnant(gas.position_mass.xyz, gas.velocity_radius.xyz, gas.position_mass.w,
-                gas.appearance, gas.spin.xyz, Material(BURNING, gas.hydrogen, false));
+                gas.appearance, gas.spin.xyz, Material(BURNING, gas.hydrogen, false, 0.0));
             bodies[i] = star;
             change_population(population(star) - population(gas));
+        } else if gas.activity > 0.0 {
+            bodies[i].activity = max(0.0, gas.activity - p.dt / 9.0);
         }
         return;
     }
-    let rate = bodies[i].burn_rate;
+    let rate = bodies[i].activity;
+    if rate < -1.0 {
+        bodies[i].activity = min(-1.0, rate + p.dt / 9.0);
+        return;
+    }
     if rate <= 0.0 { return; }
     var fuel = bodies[i].hydrogen;
     if fuel > 0.0 {
@@ -201,7 +215,7 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
             let intrinsic = parcel_spin - parcel * cross(lever, turn);
             bodies[slots[offset + i].vacant] = remnant(center + lever,
                 velocity + speed * displacement + turn, parcel, vec4(1., 0.42, 0.20, 1.),
-                intrinsic, Material(HYDROGEN_CLOUD, 1.0, false));
+                intrinsic, Material(HYDROGEN_CLOUD, 1.0, false, 1.0));
         }
         workgroupBarrier();
     }

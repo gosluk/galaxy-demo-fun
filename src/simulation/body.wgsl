@@ -8,13 +8,23 @@ struct Body {
     kind: u32,
     hydrogen: f32,
     base_radius: f32,
-    burn_rate: f32, // Hydrogen per simulated second. Negative marks an emitted particle.
+    activity: f32, // Fuel rate, plasma ionization, or compact field state. See stellar.wgsl.
 }
 
 const BURNING = 0u;
 const BLACK_HOLE = 1u;
 const NEUTRON = 2u;
 const HYDROGEN_CLOUD = 3u;
+
+fn is_star_particle(body: Body) -> bool {
+    return body.kind == BURNING && body.activity < 0.0;
+}
+
+fn plasma_ionization(body: Body) -> f32 {
+    if body.kind == HYDROGEN_CLOUD { return body.activity; }
+    if body.kind == BURNING { return max(0.0, -body.activity - 1.0); }
+    return 0.0;
+}
 
 struct Motion {
     // Positive mass is live, zero is vacant, and negative marks a star to remove.

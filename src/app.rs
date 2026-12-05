@@ -222,7 +222,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             launch::print_scenarios();
             return Ok(());
         }
-        Launch::Run { scenario, options, star_retention, star_lifetime } => {
+        Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength } => {
             #[cfg(target_os = "linux")]
             lower_cpu_priority();
             let mut scene = (scenario.initialize)(&options)?;
@@ -231,6 +231,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
             if let Some(seconds) = star_lifetime {
                 scene.set_star_lifetime(seconds);
+            }
+            if let Some(scale) = magnetic_strength {
+                scene.set_magnetic_strength(scale);
             }
             (scene, scenario.camera_distance)
         }

@@ -34,7 +34,7 @@ fn burst_hole(parent: u32, first_free: u32, lane: u32) {
     workgroupBarrier();
     let hole = progenitor;
     let mass = hole.position_mass.w / f32(BURST_STARS);
-    let newborn = Material(BURNING, 1.0, true);
+    let newborn = Material(BURNING, 1.0, true, 1.0);
     // Give the daughters room to separate, including in compact encounters.
     let shell = max(4.0 * hole.base_radius, 128.0 * product_radius(mass, newborn));
     let escape = sqrt(2.0 * hole.position_mass.w / length(vec2(shell, p.gravity_softening)));

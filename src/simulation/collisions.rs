@@ -1,6 +1,7 @@
 use wgpu::util::DeviceExt;
 
 use super::{body_shader, Body, BLACK_HOLE, BURNING, DEFAULT_STAR_LIFETIME, HYDROGEN_CLOUD, INITIAL_HYDROGEN, NEUTRON, SOFTENING, WORKGROUP};
+use super::magnetic::MagneticSettings;
 
 const SPARK_STRIDE: u32 = 1024;
 const FLASHES_PER_STEP: u32 = 512;
@@ -52,6 +53,7 @@ pub(super) struct StellarRules {
     pub reference_radius: f32,
     pub stellar_mass_limit: f32,
     pub star_lifetime: f32,
+    pub magnetic_strength: f32,
     // Reference point for black-hole capture radii and jet rates.
     pub collapse_mass: f32,
     pub capture_radius_at_collapse: f32,
@@ -67,6 +69,7 @@ impl StellarRules {
             reference_radius,
             stellar_mass_limit: 20.0 * reference_mass,
             star_lifetime: DEFAULT_STAR_LIFETIME,
+            magnetic_strength: 1.0,
             collapse_mass: 20.0 * reference_mass,
             capture_radius_at_collapse: 1.35 * reference_radius,
             minimum_mass: 0.13 * reference_mass,
@@ -80,7 +83,7 @@ impl StellarRules {
         star.base_radius = self.reference_radius * size_ratio.powf(if size_ratio < 1.0 { 0.8 } else { 0.55 });
         star.kind = BURNING;
         star.hydrogen = hydrogen;
-        star.burn_rate = self.fuel_rate(star.position_mass[3]);
+        star.activity = self.fuel_rate(star.position_mass[3]);
         let spent = (1.0 - hydrogen / INITIAL_HYDROGEN).clamp(0.0, 1.0);
         star.velocity_radius[3] = star.base_radius * (1.0 + 1.6 * spent * spent);
     }
@@ -97,6 +100,10 @@ impl StellarRules {
 
     pub(super) fn capture_radius(self, mass: f32) -> f32 {
         self.capture_radius_at_collapse * (mass / self.collapse_mass)
+    }
+
+    pub(super) fn magnetism(self) -> MagneticSettings {
+        MagneticSettings { strength: self.magnetic_strength, reference_mass: self.reference_mass }
     }
 }
 
@@ -120,6 +127,7 @@ struct Params {
     stellar_mass_limit: f32,
     star_lifetime: f32,
     burn_interval: u32,
+    magnetic_strength: f32,
 }
 
 pub(super) struct Collisions {
@@ -168,6 +176,7 @@ impl Collisions {
                 stellar_mass_limit: rules.stellar_mass_limit,
                 star_lifetime: rules.star_lifetime,
                 burn_interval: (rules.star_lifetime / DEFAULT_STAR_LIFETIME).ceil().max(1.0) as u32,
+                magnetic_strength: rules.magnetic_strength,
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -210,7 +219,7 @@ impl Collisions {
         });
         let module = body_shader(
             device, "Stellar collisions and jets", concat!(
-                include_str!("spin.wgsl"), "\n", include_str!("collisions.wgsl"), "\n",
+                include_str!("spin.wgsl"), "\n", include_str!("magnetic_model.wgsl"), "\n", include_str!("collisions.wgsl"), "\n",
                 include_str!("collision_grid.wgsl"), "\n", include_str!("jets.wgsl"), "\n",
                 include_str!("stellar.wgsl"), "\n", include_str!("black_hole_burst.wgsl"),
             ),

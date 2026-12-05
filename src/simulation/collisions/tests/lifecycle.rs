@@ -37,7 +37,7 @@ fn growing_horizon_waits_for_all_4096_stars_and_preserves_randomized_spin() {
     let mut alignment = 0.;
     for star in &stars {
         assert_eq!((star.kind, star.hydrogen, star.burst_pending), (BURNING, 1., 0));
-        assert!(star.burn_rate < 0. && star.velocity_radius[3] > 0.);
+        assert!(star.activity < 0. && star.velocity_radius[3] > 0.);
         assert_eq!(star.position_mass[3], parent.position_mass[3] / 4096.);
         let launch = std::array::from_fn(|j| f64::from(star.velocity_radius[j] - parent.velocity_radius[j]));
         let spin = star.spin.map(f64::from);
@@ -117,16 +117,16 @@ fn lifetime_override_rescales_seeded_stars_by_mass_without_resetting_their_fuel(
     let mut scene = InitialScene::new(rules.reference_mass, 4);
     scene.bodies.extend([0.20, 0.25, 1.0, 8.0].map(|mass| star(rules, 0., 0., 0., mass)));
     let original = scene.bodies.clone();
-    assert_eq!(original[0].burn_rate, 0.);
-    assert!(original[1].burn_rate < original[2].burn_rate / 25.);
-    assert!(original[2].burn_rate < original[3].burn_rate);
-    assert!((INITIAL_HYDROGEN / original[2].burn_rate - DEFAULT_STAR_LIFETIME).abs() < 0.001);
+    assert_eq!(original[0].activity, 0.);
+    assert!(original[1].activity < original[2].activity / 25.);
+    assert!(original[2].activity < original[3].activity);
+    assert!((INITIAL_HYDROGEN / original[2].activity - DEFAULT_STAR_LIFETIME).abs() < 0.001);
 
     scene.set_star_lifetime(DEFAULT_STAR_LIFETIME * 2.);
     for (before, after) in original.iter().zip(&scene.bodies) {
         assert_eq!(after.hydrogen, before.hydrogen);
         assert_eq!(after.velocity_radius, before.velocity_radius);
-        assert_eq!(after.burn_rate, before.burn_rate * 0.5);
+        assert_eq!(after.activity, before.activity * 0.5);
     }
 }
 
@@ -137,23 +137,23 @@ fn gpu_uses_the_lifetime_for_new_stars_and_keeps_particles_out_of_supernovae() {
     rules.star_lifetime = 1440.;
     let mut cloud = star(rules, 0., 0., 0., 2.);
     cloud.kind = HYDROGEN_CLOUD;
-    cloud.burn_rate = 0.;
+    cloud.activity = 0.;
     cloud.hydrogen = 1.;
     let mut small = dying(rules, 1., 0.1);
     small.hydrogen = 0.;
     let mut particle = dying(rules, 2., 6.);
-    particle.burn_rate = -1.;
+    particle.activity = -1.;
     let input = [cloud, small, particle, dying(rules, 3., 2.), Body::zeroed()];
     let (out, _) = step(&device, &queue, &input, rules, 0);
     assert_eq!((out[0].kind, out[1].kind, out[2].kind, out[3].kind), (BURNING, BURNING, BURNING, NEUTRON));
-    assert!((out[0].burn_rate / rules.fuel_rate(cloud.position_mass[3]) - 1.).abs() < 1e-6);
+    assert!((out[0].activity / rules.fuel_rate(cloud.position_mass[3]) - 1.).abs() < 1e-6);
     assert_eq!((out[1].hydrogen, out[2].hydrogen), (small.hydrogen, particle.hydrogen));
 
     let mut other = particle;
     other.position_mass[0] += 0.0001;
     let (merged, _) = step(&device, &queue, &[particle, other, Body::zeroed()], rules, 1);
     assert_eq!(merged[0].kind, BURNING);
-    assert!(merged[0].burn_rate < 0.);
+    assert!(merged[0].activity < 0.);
     assert_eq!(merged[0].hydrogen, particle.hydrogen);
 }
 
@@ -181,7 +181,7 @@ fn long_lifetimes_accumulate_fuel_burn_across_steps() {
 
     let samples = readback::<Body>(&device, &checkpoints);
     let original = scene.bodies[0];
-    let expected = original.hydrogen - crate::simulation::DT as f32 * lifetime_steps as f32 * original.burn_rate;
+    let expected = original.hydrogen - crate::simulation::DT as f32 * lifetime_steps as f32 * original.activity;
     assert_eq!(samples[0].hydrogen, original.hydrogen);
     assert!(samples[1].hydrogen < original.hydrogen);
     assert!((samples[1].hydrogen - expected).abs() < f32::EPSILON);
@@ -247,7 +247,7 @@ fn ejecta_recombine_and_the_next_generation_burns() {
     let out = readback::<Body>(&device, &result);
     assert_eq!(out[0].kind, NEUTRON);
     let stars: Vec<_> = out.iter().filter(|b| b.kind == BURNING && b.position_mass[3] > 0.).collect();
-    assert!(stars.iter().any(|b| b.hydrogen > 0.98 && b.hydrogen < 1.0 && b.burn_rate > 0.0),
+    assert!(stars.iter().any(|b| b.hydrogen > 0.98 && b.hydrogen < 1.0 && b.activity > 0.0),
         "expected at least one newly ignited, hydrogen-burning star, got {stars:?}");
     let total: f64 = out.iter().map(|b| f64::from(b.position_mass[3])).sum();
     assert!((total / f64::from(scene.bodies[0].position_mass[3]) - 1.0).abs() < 2e-5);

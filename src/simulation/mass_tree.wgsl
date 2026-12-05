@@ -9,6 +9,9 @@ fn bin_mass(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let leaf = leaf_index(body.xyz);
     leaf_slots[id.x] = vec2(leaf, atomicAdd(&bins.counts[leaf], 1u));
+    if p.magnetic_strength > 0.0 && bodies[id.x].velocity_radius.w < 0.0 {
+        bin_magnetic_source(id.x, bodies[id.x]);
+    }
 }
 
 var<workgroup> group_count: atomic<u32>;

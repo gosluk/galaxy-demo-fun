@@ -2,6 +2,7 @@ use std::num::NonZeroU64;
 use wgpu::util::DeviceExt;
 
 use super::{body_shader, MassSample, StarRetention, SOFTENING, WORKGROUP};
+use super::magnetic::{MagneticSettings, SOURCE_SLOTS};
 
 const TREE_DEPTH: u32 = 6;
 const FOLLOW_DEPTH: u32 = 5;
@@ -20,7 +21,8 @@ struct Params {
     cell_size: f32,
     softening_squared: f32,
     star_retention_radius_squared: f32,
-    padding: u32,
+    magnetic_strength: f32,
+    reference_mass: f32,
 }
 
 pub(super) struct Gravity {
@@ -51,13 +53,15 @@ impl Gravity {
     pub(super) fn new(
         device: &wgpu::Device, bodies: &wgpu::Buffer, motion: &wgpu::Buffer, count: u32, dt: f32,
         star_retention: StarRetention,
+        magnetism: MagneticSettings,
     ) -> Self {
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Gravity parameters"),
             contents: bytemuck::bytes_of(&Params {
                 dt, body_count: count, field_size: FIELD_SIZE, leaf_resolution: 1 << TREE_DEPTH,
-                cell_size: FIELD_CELL, softening_squared: SOFTENING * SOFTENING, padding: 0,
+                cell_size: FIELD_CELL, softening_squared: SOFTENING * SOFTENING,
                 star_retention_radius_squared: star_retention.radius_squared(),
+                magnetic_strength: magnetism.strength, reference_mass: magnetism.reference_mass,
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -75,7 +79,7 @@ impl Gravity {
             label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | extra, mapped_at_creation: false,
         });
         let bins = storage(
-            "Live count and gravity leaf counts", u64::from(level_count(TREE_DEPTH) + 1) * 4,
+            "Gravity leaf counts and compact magnetic sources", u64::from(level_count(TREE_DEPTH) + 2 + SOURCE_SLOTS) * 4,
             wgpu::BufferUsages::COPY_DST,
         );
         let body_order = storage("Bodies ordered by gravity leaf", u64::from(count) * 4, wgpu::BufferUsages::empty());
@@ -115,7 +119,8 @@ impl Gravity {
             }).collect::<Vec<_>>(),
         });
         let module = body_shader(device, "Mass tree and acceleration mesh", concat!(
-            include_str!("gravity.wgsl"), "\n", include_str!("mass_tree.wgsl"),
+            include_str!("spin.wgsl"), "\n", include_str!("magnetic_model.wgsl"), "\n",
+            include_str!("gravity.wgsl"), "\n", include_str!("magnetic_grid.wgsl"), "\n", include_str!("mass_tree.wgsl"),
         ));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Gravity pipeline layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[],

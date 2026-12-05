@@ -6,11 +6,14 @@ struct Params {
     cell_size: f32,
     softening_squared: f32,
     star_retention_radius_squared: f32,
-    padding: u32,
+    magnetic_strength: f32,
+    reference_mass: f32,
 }
 
 struct Bins {
     live: atomic<u32>,
+    magnetic_active: atomic<u32>,
+    magnetic_sources: array<atomic<u32>, MAGNETIC_SOURCE_SLOTS>,
     counts: array<atomic<u32>>,
 }
 
@@ -179,5 +182,10 @@ fn kick(@builtin(global_invocation_id) id: vec3<u32>) {
         acceleration = interpolate_force(body.position_mass.xyz);
     }
     let velocity = body.velocity_radius.xyz + p.dt * acceleration;
+    if p.magnetic_strength > 0.0 && body.velocity_radius.w > 0.0 &&
+        plasma_ionization(body) > 0.0 && atomicLoad(&bins.magnetic_active) != 0u {
+        paths[index] = Motion(body.position_mass, vec4(magnetic_kick(body, velocity), body.velocity_radius.w));
+        return;
+    }
     paths[index] = Motion(body.position_mass, vec4(velocity, body.velocity_radius.w));
 }

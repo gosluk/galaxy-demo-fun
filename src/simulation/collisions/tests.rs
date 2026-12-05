@@ -3,6 +3,7 @@ use crate::simulation::Body;
 use bytemuck::{Pod, Zeroable};
 
 mod lifecycle;
+mod magnetic;
 mod motion;
 
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -352,7 +353,7 @@ fn gpu_jets_grow_with_mass_and_eject_tiny_stars_along_both_poles() {
         assert_eq!(mass, before.position_mass[3] - hole.position_mass[3]);
         assert!((mass / rules.minimum_mass - 1.0).abs() < 0.001);
         assert_eq!((star.kind, star.hydrogen), (BURNING, 1.0));
-        assert!(star.burn_rate < 0.0);
+        assert!(star.activity < 0.0);
         assert!(mass < 0.01 * before.position_mass[3]);
         assert_conserved(&[before], &[hole, *star], 2, rules.reference_mass);
 
@@ -522,7 +523,7 @@ fn gravity_and_camera_include_halo_black_holes_and_distant_stars() {
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
     });
     let dt = 1.0 / 30.0;
-    let gravity = Gravity::new(&device, &bodies, &motion, initial.len() as u32, dt, Default::default());
+    let gravity = Gravity::new(&device, &bodies, &motion, initial.len() as u32, dt, Default::default(), Default::default());
     let sample = readback_buffer(&device, gravity.camera_mass_size());
     let paths = readback_buffer(&device, motion.size());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -644,7 +645,7 @@ fn gravity_combines_dense_leaves_and_rebuilds_after_bodies_move() {
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
     });
     let dt = 1.0 / 30.0;
-    let gravity = Gravity::new(&device, &bodies, &motion, input.len() as u32, dt, Default::default());
+    let gravity = Gravity::new(&device, &bodies, &motion, input.len() as u32, dt, Default::default(), Default::default());
     let path = readback_buffer(&device, 32);
     let mass_samples = readback_buffer(&device, gravity.camera_mass_size());
 

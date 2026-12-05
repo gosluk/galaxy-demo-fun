@@ -1,5 +1,6 @@
 mod collisions;
 mod gravity;
+mod magnetic;
 mod playback;
 
 use collisions::{Collisions, JetProfile, StellarRules};
@@ -38,7 +39,7 @@ pub struct Body {
     pub kind: u32,
     pub hydrogen: f32, // Mass fraction. In ordinary matter helium is its complement.
     pub base_radius: f32, // Fresh stellar radius or physical compact radius.
-    pub burn_rate: f32, // Hydrogen per simulated second. Negative marks an emitted particle.
+    pub activity: f32, // Fuel burn, plasma ionization, or compact field state, depending on kind.
 }
 
 impl Body {
@@ -48,7 +49,7 @@ impl Body {
             velocity_radius: [vx, vy, vz, 0.0],
             appearance: [0.0; 4],
             spin: [0.0; 3], burst_pending: 0,
-            kind: BURNING, hydrogen: 0.0, base_radius: 0.0, burn_rate: 0.0,
+            kind: BURNING, hydrogen: 0.0, base_radius: 0.0, activity: 0.0,
         }
     }
 }
@@ -97,9 +98,13 @@ impl InitialScene {
 
     pub fn set_star_lifetime(&mut self, seconds: f32) {
         self.stellar_rules.star_lifetime = seconds;
-        for star in self.bodies.iter_mut().filter(|body| body.burn_rate > 0.0) {
-            star.burn_rate = self.stellar_rules.fuel_rate(star.position_mass[3]);
+        for star in self.bodies.iter_mut().filter(|body| body.kind == BURNING && body.activity > 0.0) {
+            star.activity = self.stellar_rules.fuel_rate(star.position_mass[3]);
         }
+    }
+
+    pub fn set_magnetic_strength(&mut self, scale: f32) {
+        self.stellar_rules.magnetic_strength = scale;
     }
 
     pub fn horizon_radius(&self, mass: f32) -> f32 {
@@ -164,7 +169,8 @@ impl Simulation {
             label: Some("Swept body paths"), size: u64::from(capacity) * 32,
             usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
         });
-        let gravity = Gravity::new(device, &bodies, &motion, capacity, DT as f32, scene.star_retention);
+        let gravity = Gravity::new(device, &bodies, &motion, capacity, DT as f32, scene.star_retention,
+            scene.stellar_rules.magnetism());
         let collisions = Collisions::new(
             device, &bodies, &motion, capacity, initial_stats, scene.stellar_rules, DT as f32,
         );

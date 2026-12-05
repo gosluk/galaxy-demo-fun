@@ -16,6 +16,7 @@ struct Params {
     stellar_mass_limit: f32,
     star_lifetime: f32,
     burn_interval: u32,
+    magnetic_strength: f32,
 }
 
 struct Counters {
@@ -302,24 +303,41 @@ fn strip_stars(first: u32, second: u32, impact: Impact) -> u32 {
     if third == NO_CONTACT { return NO_CONTACT; }
     let a = material(bodies[first]);
     let b = material(bodies[second]);
-    let fragment = Material(BURNING, 0.5 * (a.hydrogen + b.hydrogen), a.particle && b.particle);
+    let fragment = Material(BURNING, 0.5 * (a.hydrogen + b.hydrogen), a.particle && b.particle,
+        0.5 * (a.field_state + b.field_state));
     split_three(first, second, third, mass, array(a, b, fragment), impact);
     return third;
 }
 
 fn merged_material(a: Body, b: Body) -> Material {
     let total = a.position_mass.w + b.position_mass.w;
-    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE { return Material(BLACK_HOLE, 0.0, false); }
+    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE {
+        let stored_flux = max(select(0.0, a.activity, a.kind == BLACK_HOLE),
+            select(0.0, b.activity, b.kind == BLACK_HOLE));
+        let gas_mass = select(0.0, a.position_mass.w, a.kind == HYDROGEN_CLOUD) +
+            select(0.0, b.position_mass.w, b.kind == HYDROGEN_CLOUD);
+        let flux = min(1.0, stored_flux + 0.5 * gas_mass / p.reference_mass);
+        return Material(BLACK_HOLE, 0.0, false, flux);
+    }
     if a.kind == NEUTRON || b.kind == NEUTRON {
-        if a.kind == HYDROGEN_CLOUD || b.kind == HYDROGEN_CLOUD { return Material(NEUTRON, 0.0, false); }
-        return compact_product(total);
+        var product = compact_product(total);
+        if a.kind == HYDROGEN_CLOUD || b.kind == HYDROGEN_CLOUD { product.kind = NEUTRON; }
+        if product.kind == NEUTRON {
+            product.field_state = max(select(0.0, a.activity, a.kind == NEUTRON),
+                select(0.0, b.activity, b.kind == NEUTRON));
+        }
+        return product;
     }
-    let h = mix(a.hydrogen, b.hydrogen, b.position_mass.w / total);
+    let fraction_b = b.position_mass.w / total;
+    let h = mix(a.hydrogen, b.hydrogen, fraction_b);
+    let ionization = mix(plasma_ionization(a), plasma_ionization(b), fraction_b);
     if a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD && total < IGNITION_MASS_RATIO * p.reference_mass {
-        return Material(HYDROGEN_CLOUD, h, false);
+        return Material(HYDROGEN_CLOUD, h, false, ionization);
     }
-    let particle = (a.burn_rate < 0.0 || b.burn_rate < 0.0) && a.burn_rate <= 0.0 && b.burn_rate <= 0.0;
-    return Material(BURNING, h, particle);
+    let burning_a = a.kind == BURNING && a.activity > 0.0;
+    let burning_b = b.kind == BURNING && b.activity > 0.0;
+    let particle = (is_star_particle(a) || is_star_particle(b)) && !burning_a && !burning_b;
+    return Material(BURNING, h, particle, ionization);
 }
 
 fn coalesce(first: u32, second: u32, impact: Impact) -> u32 {
@@ -496,7 +514,14 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
     let inverse_effective_mass = inverse_masses.x + inverse_masses.y + dot(arms, arms / spins.inertia);
     let falloff = clamp((FLYBY_RANGE - distance / radii_sum) / (FLYBY_RANGE - 1.0), 0.0, 1.0);
     let coupling = FLYBY_STRENGTH * falloff * falloff / inverse_effective_mass;
-    let impulse = -coupling * surface_slip(spins, arms, normal, relative);
+    var impulse = -coupling * surface_slip(spins, arms, normal, relative);
+    if p.magnetic_strength > 0.0 && bodies[first].kind == BURNING && bodies[second].kind == BURNING {
+        let shape = dipole_gradient(stellar_moment(bodies[first]), stellar_moment(bodies[second]), normal);
+        let radius_ratio = radii_sum / distance;
+        let falloff_fourth = radius_ratio * radius_ratio * radius_ratio * radius_ratio;
+        let speed = min(0.02, 0.01 * p.magnetic_strength) * length(relative);
+        impulse += shape * (speed * falloff_fourth * falloff / (inverse_masses.x + inverse_masses.y));
+    }
     let torque = cross(normal, impulse);
     bodies[first].spin = spins.first - arms.x * torque;
     bodies[second].spin = spins.second - arms.y * torque;

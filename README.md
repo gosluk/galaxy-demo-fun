@@ -22,6 +22,7 @@ The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to
 | `star-hole-binary` | A massive white star in a close orbit with a supermassive black hole that ejects two bright plumes. |
 | `double-hole-binary` | Two orbiting supermassive black holes with different spin axes and two plumes each. |
 | `active-galaxy` | Two mid-sized galaxies with 450,000 stars between them make a grazing encounter. Each has an enormous central black hole with two dense red jets along its own disc axis. |
+| `magnetar-ejecta` | Three streams of ionized stellar ejecta pass a rapidly spinning magnetar alongside a neutral star. |
 | `ringmaker` | A fast, invisible interloper passes through a face-on disc near its center, disturbing the stellar orbits and driving an outward ripple. |
 | `triple-encounter` | Two mid-sized discs collide at a steep angle while rotating in opposite directions. A much larger galaxy approaches from the distance for a second encounter. |
 
@@ -72,5 +73,16 @@ The toy model also gives black holes a size-triggered burst. When the physical h
 Ordinary stars render as crisp discs from red through white, and neutron stars render as solid blue discs. Their projected physical radius takes over as you move close enough to resolve them. Unresolved stars keep a small screen footprint. Hollow violet rings mark black holes. The model uses a neutron-star radius of about 12 km and a black-hole horizon of about 2.95 km per solar mass in relative units. The markers and the effective radii used to detect compact encounters are enlarged at galaxy scale. Near misses spark and stellar impacts and supernovae flash yellow. [Compact-object size comparison (NASA-hosted workshop)](https://assets.science.nasa.gov/content/dam/science/astro/programs/physics-of-the-cosmos/events/2025/fourth-tdamm-workshop/presentations/oct-27/TDAMM-Dave-Russell.pdf#page=9)
 
 Burning stars and gas disappear outside the scenario's retention radius from the current center of mass. The default is 100 simulation units, and `triple-encounter` uses 300. Use `--retention-radius 500` to set another distance or `--retention-radius off` to keep distant ejecta. Compact remnants and dark matter stay in the simulation.
+
+## Magnetic encounters
+
+```sh
+cargo run --release -- --scenario magnetar-ejecta
+cargo run --release -- --scenario magnetar-ejecta --magnetic-strength 0
+```
+
+`--magnetic-strength` applies to any scenario. It defaults to 1, accepts values from 0 to 8, and switches off trajectory changes at 0. At the default strength, stellar dipoles give close flybys a small, spin-dependent impulse. Neutron stars have stronger fields, with an extra boost in the magnetar scenario. Gravity dominates the bulk stellar orbits. [NASA on magnetars](https://www.nasa.gov/universe/nasas-nicer-telescope-sees-hot-spots-merge-on-a-magnetar/)
+
+Fresh supernova gas, jet particles, and black-hole burst particles respond to the local compact-object field. The effect is strongest for low-mass ejecta and fades as they cool over nine simulated seconds. The model treats them as test particles in the source's frame and uses a softened dipole with a gameplay-scale reach. An active black hole's field draws on recently swallowed gas and fades as that supply disperses. The built-in jetting binaries and nuclei start with a plasma supply. Near their poles, coupling to the surrounding plasma also damps transverse motion in outgoing jets. [Event Horizon Telescope observations of M87](https://eventhorizontelescope.org/blog/astronomers-image-magnetic-fields-edge-m87s-black-hole)
 
 For repository structure and editing guidance, see the [code map](CODE_MAP.md).

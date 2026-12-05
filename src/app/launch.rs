@@ -9,6 +9,7 @@ pub(super) enum Launch {
         options: Vec<String>,
         star_retention: Option<StarRetention>,
         star_lifetime: Option<f32>,
+        magnetic_strength: Option<f32>,
     },
 }
 
@@ -31,6 +32,7 @@ impl Launch {
         let mut options = Vec::new();
         let mut star_retention = None;
         let mut star_lifetime = None;
+        let mut magnetic_strength = None;
         let mut args = first.into_iter().chain(args);
         while let Some(arg) = args.next() {
             if arg == "--scenario" {
@@ -62,6 +64,14 @@ impl Launch {
                 }
                 let value = args.next().ok_or("--star-lifetime requires simulated seconds")?;
                 star_lifetime = Some(parse_star_lifetime(&value)?);
+            } else if arg == "--magnetic-strength" {
+                if magnetic_strength.is_some() {
+                    return Err("--magnetic-strength can only be specified once".into());
+                }
+                let value = args.next().ok_or("--magnetic-strength requires a number from 0 to 8")?;
+                magnetic_strength = Some(value.parse::<f32>().ok()
+                    .filter(|scale| (0.0..=8.0).contains(scale))
+                    .ok_or("--magnetic-strength requires a number from 0 to 8")?);
             } else {
                 options.push(arg);
             }
@@ -72,6 +82,7 @@ impl Launch {
             options,
             star_retention,
             star_lifetime,
+            magnetic_strength,
         })
     }
 }
@@ -96,11 +107,13 @@ fn parse_star_lifetime(value: &str) -> Result<f32, String> {
 }
 
 pub(super) fn print_help() {
-    println!("Usage: galaxy [--scenario <name>] [--retention-radius <units|off>] [--star-lifetime <seconds>] [scenario options]");
+    println!("Usage: galaxy [--scenario <name>] [--retention-radius <units|off>] [--star-lifetime <seconds>]");
+    println!("              [--magnetic-strength <0..8>] [scenario options]");
     println!("       galaxy --list-scenarios");
     println!("       galaxy --help");
     println!("\n--retention-radius overrides the scenario's star-removal distance from the center of mass.");
     println!("--star-lifetime sets how many simulated seconds a fresh reference-mass star lives (default {DEFAULT_STAR_LIFETIME}).");
+    println!("--magnetic-strength scales magnetic deflection (default 1, use 0 to disable).");
     println!("\nScenario options:");
     for scenario in AVAILABLE {
         if !scenario.options.is_empty() {
@@ -136,7 +149,7 @@ mod tests {
             &["--impact", "0.85", "--scenario", "base"],
         ];
         for args in cases {
-            let Launch::Run { scenario, options, star_retention, star_lifetime } = parse(args).unwrap() else {
+            let Launch::Run { scenario, options, star_retention, star_lifetime, .. } = parse(args).unwrap() else {
                 panic!("Expected a scenario launch");
             };
             assert_eq!(scenario.id, "base");
@@ -189,5 +202,21 @@ mod tests {
         }
         assert!(parse(&["--star-lifetime"]).is_err());
         assert!(parse(&["--star-lifetime", "720", "--star-lifetime", "1440"]).is_err());
+    }
+
+    #[test]
+    fn parses_magnetic_strength_for_any_scenario() {
+        let args = ["--magnetic-strength", "0", "--scenario", "magnetar-ejecta"];
+        let Launch::Run { scenario, options, magnetic_strength, .. } = parse(&args).unwrap() else {
+            panic!("Expected a scenario launch");
+        };
+        assert_eq!(scenario.id, "magnetar-ejecta");
+        assert_eq!(magnetic_strength, Some(0.0));
+        assert!(options.is_empty());
+        for value in ["-1", "8.1", "NaN", "inf"] {
+            assert!(parse(&["--magnetic-strength", value]).is_err(), "{value}");
+        }
+        assert!(parse(&["--magnetic-strength"]).is_err());
+        assert!(parse(&["--magnetic-strength", "0", "--magnetic-strength", "1"]).is_err());
     }
 }
