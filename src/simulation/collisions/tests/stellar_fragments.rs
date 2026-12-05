@@ -134,3 +134,140 @@ fn over_limit_bursts_use_available_slots_and_leave_near_captures_alone() {
     assert_conserved(&input, &burst, 5, rules.reference_mass);
     assert!(burst.iter().all(|b| b.kind == BURNING && b.position_mass[3] < rules.stellar_mass_limit));
 }
+
+#[test]
+fn base_stars_merge_or_shed_debris_until_a_severe_over_limit_impact() {
+    let Some((device, queue)) = gpu() else { return; };
+    let mut rules = StellarRules::new(2.7e-8);
+    rules.stellar_merger_first = true;
+    let mut pair = heavy_pair(rules, 0.);
+    pair.iter_mut().for_each(|body| body.spin = [0.; 3]);
+
+    let (merged, _) = step(&device, &queue, &pair, rules, 1);
+    assert_conserved(&pair, &merged, 1, rules.reference_mass);
+    assert_eq!(merged[0].kind, BURNING);
+    let after_burn = 0.576 - rules.fuel_rate(merged[0].position_mass[3]) / 30.0;
+    assert!((merged[0].hydrogen - after_burn).abs() < 1e-6);
+
+    let mut spinning = pair;
+    spinning[0].spin = [0., 0., 1e-11];
+    let (shed, _) = step(&device, &queue, &spinning, rules, 1);
+    assert_conserved(&spinning, &shed, 2, rules.reference_mass);
+    assert!(shed[0].activity > 0. && shed[1].activity <= -1.);
+    let radius = shed[0].velocity_radius[3];
+    let mass = shed[0].position_mass[3];
+    let breakup = 0.4 * mass * (mass * radius).sqrt();
+    assert!(shed[0].spin[2] <= 1.001 * breakup && shed[1].spin[2] > 0.);
+
+    pair[0].position_mass[3] = 13. * rules.reference_mass;
+    rules.ignite(&mut pair[0], 0.48);
+    let mut input = pair.to_vec();
+    input.resize(2048, Body::zeroed());
+    let (shed, _) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &shed, 2, rules.reference_mass);
+    assert_eq!(shed[0].position_mass[3], rules.stellar_mass_limit);
+    assert!(shed[1].activity <= -1.);
+    assert!(shed[0].velocity_radius[0] < shed[1].velocity_radius[0]);
+
+    let mut higher_limit = rules;
+    higher_limit.stellar_mass_limit = 30. * rules.reference_mass;
+    let (merged, _) = step(&device, &queue, &input, higher_limit, 1);
+    assert_conserved(&input, &merged, 1, rules.reference_mass);
+    assert!(merged[0].position_mass[3] > rules.stellar_mass_limit);
+
+    input[0].velocity_radius[0] = 0.022;
+    input[1].velocity_radius[0] = -0.022;
+    let (moderate, _) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &moderate, 2, rules.reference_mass);
+    assert!(moderate[0].activity > 0. && moderate[1].activity <= -1.);
+
+    input[0].velocity_radius[0] = 0.11;
+    input[1].velocity_radius[0] = -0.11;
+    let (burst, _) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &burst, 2048, rules.reference_mass);
+    assert!(burst.iter().all(|body| body.activity <= -1.));
+}
+
+#[test]
+fn base_fast_grazes_exchange_spin_without_a_collision() {
+    let Some((device, queue)) = gpu() else { return; };
+    let mut rules = StellarRules::new(2.7e-8);
+    let primary = star(rules, 0., 0., 0., 1.);
+    let passer = star(rules, -0.001, 1.8 * primary.base_radius, 0.10, 1.);
+    let input = [primary, passer];
+    let (rebound, _) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &rebound, 2, rules.reference_mass);
+
+    rules.stellar_merger_first = true;
+    let (flyby, _) = step(&device, &queue, &input, rules, 0);
+    assert_conserved(&input, &flyby, 2, rules.reference_mass);
+    assert_eq!(flyby[0].position_mass[3], primary.position_mass[3]);
+    assert_eq!(flyby[1].position_mass[3], passer.position_mass[3]);
+    assert!(flyby[1].position_mass[0] > flyby[0].position_mass[0]);
+    assert_ne!(flyby[0].spin, primary.spin);
+}
+
+#[test]
+#[ignore = "manual late base comparison on the target GPU"]
+fn compare_base_collision_profiles() {
+    use std::time::Duration;
+
+    let (device, queue) = gpu().expect("GPU required for the base comparison");
+    let mut scene = (crate::scenario::DEFAULT.initialize)(&[]).unwrap();
+    scene.stellar_rules.stellar_merger_first = false;
+    let stats_out = readback_buffer(&device, std::mem::size_of::<CollisionStats>() as u64);
+    let advance = |sim: &Simulation, steps: u32| {
+        for batch in (0..steps).step_by(24) {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for _ in 0..(steps - batch).min(24) { sim.step(&mut encoder); }
+            sim.copy_collision_stats(&mut encoder, &stats_out);
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::Maintain::Wait);
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let result = readback::<CollisionStats>(&device, &stats_out)[0];
+        stats_out.unmap();
+        result
+    };
+    let snapshot = |sim: &Simulation| {
+        let output = readback_buffer(&device, sim.bodies.size());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&sim.bodies, 0, &output, 0, output.size());
+        queue.submit([encoder.finish()]);
+        readback::<Body>(&device, &output)
+    };
+
+    let original = Simulation::new(&device, &queue, &scene, CollisionStats::initial(&scene.bodies));
+    let mut previous = 0;
+    for step in (120..=1080).step_by(120) {
+        let stats = advance(&original, 120);
+        eprintln!("original at {step} steps: {} collisions in last 120 steps, {} stars, {} particles",
+            stats.resolved.wrapping_sub(previous), stats.stars - stats.star_particles,
+            stats.star_particles + stats.gas_clouds);
+        previous = stats.resolved;
+    }
+    let input = snapshot(&original);
+    drop(original);
+    let initial = CollisionStats::initial(&input);
+    for cap in [None, Some(20.0), Some(30.0)] {
+        if let Some(limit) = cap { scene.prefer_stellar_mergers(limit); }
+        let sim = Simulation::from_body_slots(&device, &queue, &scene, initial, &input);
+        let mut previous = 0;
+        for window in 1..=6 {
+            let stats = advance(&sim, 120);
+            eprintln!("cap {cap:?}, window {window}: {} collisions in 120 steps, {} stars, {} particles",
+                stats.resolved.wrapping_sub(previous), stats.stars - stats.star_particles,
+                stats.star_particles + stats.gas_clouds);
+            previous = stats.resolved;
+        }
+        let current = snapshot(&sim);
+        let core = current.iter().filter(|body| {
+            body.kind == BURNING && body.position_mass[3] > 0. && body.activity >= 0. &&
+                body.position_mass[..3].iter().map(|x| x * x).sum::<f32>() < 0.15_f32.powi(2)
+        });
+        let (count, speed_squared) = core.fold((0, 0.0), |(count, speed_sq), body|
+            (count + 1, speed_sq + body.velocity_radius[..3].iter().map(|v| v * v).sum::<f32>()));
+        eprintln!("cap {cap:?}: {count} stars inside radius 0.15, RMS speed {:.4}",
+            (speed_squared / count.max(1) as f32).sqrt());
+    }
+}

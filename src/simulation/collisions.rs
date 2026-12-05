@@ -65,6 +65,7 @@ pub(super) struct StellarRules {
     pub minimum_mass: f32,
     pub jet_profile: JetProfile,
     pub gas_settling: bool,
+    pub stellar_merger_first: bool,
 }
 
 impl StellarRules {
@@ -81,6 +82,7 @@ impl StellarRules {
             minimum_mass: 0.13 * reference_mass,
             jet_profile: JetProfile::Standard,
             gas_settling: false,
+            stellar_merger_first: false,
         }
     }
 
@@ -136,6 +138,7 @@ struct Params {
     burn_interval: u32,
     magnetic_strength: f32,
     gas_settling: u32,
+    stellar_merger_first: u32,
 }
 
 struct GasPasses {
@@ -196,6 +199,7 @@ impl Collisions {
                 burn_interval: (rules.star_lifetime / DEFAULT_STAR_LIFETIME).ceil().max(1.0) as u32,
                 magnetic_strength: rules.magnetic_strength,
                 gas_settling: u32::from(rules.gas_settling),
+                stellar_merger_first: u32::from(rules.stellar_merger_first),
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });

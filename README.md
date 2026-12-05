@@ -15,6 +15,8 @@ Choose a scenario at launch with `--scenario <name>`. Without that flag, a start
 
 The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only. If you pass `--impact` without `--scenario`, choose `base` in the picker to use it.
 
+Use `--scenario base --stellar-mass-limit 30` to try larger merger remnants. The argument is in reference stellar masses and accepts values from 20 to 30. The default is 20.
+
 | Scenario | Starting setup |
 | --- | --- |
 | `base` | Two galaxies on a bound orbit with an adjustable impact angle. |
@@ -69,7 +71,8 @@ A fully resolved explosion releases 2,048 gravitating gas parcels. Simultaneous 
 
 | Encounter | Outcome |
 | --- | --- |
-| Two ordinary stars | Direct hits above the combined mass limit of 20 reference masses launch up to 2,048 particles. For other encounters, a direct high-speed hit or an encounter of at least four combined reference masses breaks the pair into smaller stars when each partner has at least 0.20 reference masses. Gentle light encounters can merge, and a pass within 1.2 combined radii can lead to tidal capture or stripping. Grazing hits can exchange mass and spin. |
+| Two ordinary stars in `base` | Gentle, bound contacts can merge up to the stellar mass limit. A fast direct hit between comparable stars or an encounter with excess mass or spin can leave a remnant and one non-burning debris particle. Above the mass limit, a near-head-on hit between comparable stars at twice their mutual escape speed or more can produce the 2,048-particle burst. At these speeds, glancing passes outside 75% of the combined radius only exchange momentum and spin. |
+| Two ordinary stars in other scenarios | Direct hits above the combined mass limit of 20 reference masses launch up to 2,048 particles. For other encounters, a direct high-speed hit or an encounter of at least four combined reference masses breaks the pair into smaller stars when each partner has at least 0.20 reference masses. Gentle light encounters can merge, and a pass within 1.2 combined radii can lead to tidal capture or stripping. Grazing hits can exchange mass and spin. |
 | A neutron star and a burning star | At or above 2.4 combined reference masses, a contact at or below their mutual escape speed merges into a black hole. Other direct impacts can strip a piece off the ordinary star. A star over 1.5 times the neutron star's mass can split the neutron star in two if the impact speed exceeds twice the mutual escape speed. The fragments retain their parent's composition or compact identity. If a disruption has no spare slot, the pair rebounds. |
 | Two neutron stars | They merge into one neutron star below 2.4 reference masses, or one black hole at or above that mass. |
 | Gas and a star or neutron star | Gas can accrete up to the ordinary star's size limit or below the neutron star's collapse threshold. Above those limits the bodies separate and retain their mass. |

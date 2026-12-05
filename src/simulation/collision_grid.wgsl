@@ -209,7 +209,7 @@ fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
                         // The smaller sweep tests unequal tiers. In a shared tier
                         // the lower slot index tests the pair.
                         if tier == own_tier && other <= index { continue; }
-                        let rank = interaction_rank(path, paths[other]);
+                        let rank = interaction_rank(path, paths[other], index, other);
                         if rank != NO_CONTACT {
                             best = min(best, rank | other);
                             atomicMin(&choices[other].pair, rank | index);

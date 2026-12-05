@@ -1,5 +1,31 @@
 const MAX_STELLAR_FRAGMENTS = 12u;
 
+fn shed_stellar_debris(first: u32, second: u32, impact: Impact, survivor_mass: f32, mat: Material) {
+    let total = impact.masses.x + impact.masses.y;
+    let debris_mass = total - survivor_mass;
+    let fractions = vec2(survivor_mass, debris_mass) / total;
+    let debris = Material(BURNING, mat.hydrogen, true, mat.field_state);
+    let survivor_radius = product_radius(survivor_mass, mat);
+    let debris_radius = product_radius(debris_mass, debris);
+    let distance = 1.10 * FLYBY_RANGE * (survivor_radius + debris_radius);
+    let gap = impact.normal * distance;
+    let reduced_mass = survivor_mass * fractions.y;
+    // Launch beyond the immediate capture region with enough speed to escape the remnant.
+    let radial_speed = max(1.25 * sqrt(2.0 * total / distance), 0.60 * length(impact.relative));
+    let spin = limited_vector(impact.angular, breakup_angular_momentum(survivor_mass, survivor_radius));
+    let excess = impact.angular - spin;
+    let tangent = cross(excess, impact.normal) / (reduced_mass * distance);
+    let outgoing = impact.normal * radial_speed + limited_vector(tangent, 0.5 * radial_speed);
+    let debris_spin = excess - reduced_mass * cross(gap, outgoing);
+    let survivor_velocity = impact.velocity - outgoing * fractions.y;
+    let debris_velocity = impact.velocity + outgoing * fractions.x;
+    let style = mix(bodies[first].appearance, bodies[second].appearance, impact.masses.y / total);
+    bodies[first] = remnant(impact.center - gap * fractions.y + survivor_velocity * impact.remainder,
+        survivor_velocity, survivor_mass, style, spin, mat);
+    bodies[second] = remnant(impact.center + gap * fractions.x + debris_velocity * impact.remainder,
+        debris_velocity, debris_mass, style, debris_spin, debris);
+}
+
 fn fragment_ray(i: u32, count: u32, axis: vec3<f32>, tangent: vec3<f32>, side: vec3<f32>, seed: u32) -> vec3<f32> {
     // A rotated Fibonacci sphere keeps the fragments spaced apart. A slight
     // radial jitter makes successive impacts look different even at low counts.

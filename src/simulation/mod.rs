@@ -137,6 +137,11 @@ impl InitialScene {
         self.stellar_rules.gas_settling = true;
     }
 
+    pub(crate) fn prefer_stellar_mergers(&mut self, mass_limit_ratio: f32) {
+        self.stellar_rules.stellar_merger_first = true;
+        self.stellar_rules.stellar_mass_limit = mass_limit_ratio * self.stellar_rules.reference_mass;
+    }
+
     pub fn reference_radius(&self) -> f32 {
         self.stellar_rules.reference_radius
     }
@@ -169,10 +174,17 @@ impl Simulation {
             _ => SPARE_BODIES,
         };
         initial.resize(initial.len() + spare_bodies, bytemuck::Zeroable::zeroed());
+        Self::from_body_slots(device, queue, scene, initial_stats, &initial)
+    }
+
+    fn from_body_slots(
+        device: &wgpu::Device, queue: &wgpu::Queue, scene: &InitialScene,
+        initial_stats: CollisionStats, initial: &[Body],
+    ) -> Self {
         let capacity = initial.len() as u32;
         let bodies = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Live stars, black holes and halo"),
-            contents: bytemuck::cast_slice(&initial),
+            contents: bytemuck::cast_slice(initial),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
         let motion = device.create_buffer(&wgpu::BufferDescriptor {

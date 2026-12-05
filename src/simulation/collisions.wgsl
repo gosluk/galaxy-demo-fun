@@ -18,6 +18,7 @@ struct Params {
     burn_interval: u32,
     magnetic_strength: f32,
     gas_settling: u32,
+    stellar_merger_first: u32,
 }
 
 struct Counters {
@@ -84,6 +85,9 @@ const IMPACT_TIME = 0.22;
 const SHOCKWAVE_TIME = 1.4;
 const SHOCKWAVES_PER_STEP = 4u;
 const THIRD_STAR_CHANCE = 0.25;
+const SHATTER_SPEED_RATIO = 2.0;
+const SHATTER_DIRECTNESS = 0.85;
+const FAST_CONTACT_RADIUS_FACTOR = 0.75;
 
 // Solve for the first intersection of the two swept spheres, in [0, 1].
 // A value above one means the paths never meet during this step.
@@ -125,7 +129,13 @@ fn accretion_time(a: Motion, b: Motion, delta: vec3<f32>, sweep: vec3<f32>, radi
     return contact_time(delta, sweep, reach);
 }
 
-fn interaction_rank(a: Motion, b: Motion) -> u32 {
+fn fast_surface_graze(total_mass: f32, radii: f32, speed_squared: f32, miss_squared: f32) -> bool {
+    return p.stellar_merger_first != 0u &&
+        speed_squared * radii > 2.0 * SHATTER_SPEED_RATIO * SHATTER_SPEED_RATIO * total_mass &&
+        miss_squared > (FAST_CONTACT_RADIUS_FACTOR * FAST_CONTACT_RADIUS_FACTOR) * radii * radii;
+}
+
+fn interaction_rank(a: Motion, b: Motion, first: u32, second: u32) -> u32 {
     let delta = b.start_mass.xyz - a.start_mass.xyz;
     let sweep = p.dt * (b.velocity_radius.xyz - a.velocity_radius.xyz);
     let radii = abs(a.velocity_radius.w) + abs(b.velocity_radius.w);
@@ -133,7 +143,19 @@ fn interaction_rank(a: Motion, b: Motion) -> u32 {
     // Most pairs from the same grid cells are too far apart along at least one axis.
     if any(abs(delta + 0.5 * sweep) > vec3(limit) + 0.5 * abs(sweep)) { return NO_CONTACT; }
     let time = contact_time(delta, sweep, radii);
-    if time <= 1.0 { return u32(time * RANK_MAX) << INDEX_BITS; }
+    if time <= 1.0 {
+        var surface_pass = false;
+        if p.stellar_merger_first != 0u && a.velocity_radius.w > 0.0 && b.velocity_radius.w > 0.0 {
+            // Test the line's closest distance even if pericentre falls in the next step.
+            let sweep_squared = dot(sweep, sweep);
+            let line_area = cross(delta, sweep);
+            let miss_squared = dot(line_area, line_area) / max(sweep_squared, 1e-30);
+            surface_pass = fast_surface_graze(a.start_mass.w + b.start_mass.w, radii,
+                sweep_squared / (p.dt * p.dt), miss_squared) &&
+                bodies[first].kind == BURNING && bodies[second].kind == BURNING;
+        }
+        if !surface_pass { return u32(time * RANK_MAX) << INDEX_BITS; }
+    }
 
     let capture = accretion_time(a, b, delta, sweep, radii);
     if capture <= 1.0 { return CAPTURE_BIT | (u32(capture * RANK_MAX) << INDEX_BITS); }
@@ -414,9 +436,41 @@ fn mutual_escape_squared(impact: Impact) -> f32 {
     return 2.0 * (impact.masses.x + impact.masses.y) / (impact.radii.x + impact.radii.y);
 }
 
-fn resolve_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, bound: bool) -> u32 {
+fn impact_directness(impact: Impact, speed_squared: f32) -> f32 {
+    return clamp(-dot(impact.relative, impact.normal) * inverseSqrt(max(speed_squared, 1e-20)), 0.0, 1.0);
+}
+
+fn resolve_stars_with_mergers(first: u32, second: u32, impact: Impact, escape_speed: f32, bound: bool) -> u32 {
+    let total = impact.masses.x + impact.masses.y;
     let speed_squared = dot(impact.relative, impact.relative);
-    let directness = clamp(-dot(impact.relative, impact.normal) * inverseSqrt(max(speed_squared, 1e-20)), 0.0, 1.0);
+    let directness = impact_directness(impact, speed_squared);
+    let strong_hit = !bound && directness >= SHATTER_DIRECTNESS &&
+        min(impact.masses.x, impact.masses.y) >= 0.20 * total;
+    if bound || strong_hit {
+        // A modest ejecta fraction lets a remnant lose its envelope or shed spin.
+        let mat = merged_material(bodies[first], bodies[second]);
+        let spin_limit = breakup_angular_momentum(total, product_radius(total, mat));
+        let excess_spin = length(impact.angular) > spin_limit;
+        if bound && total <= p.stellar_mass_limit && !excess_spin {
+            return coalesce(first, second, impact);
+        }
+        let ejecta_fraction = select(0.02, 0.10, excess_spin || strong_hit);
+        let survivor = min(total * (1.0 - ejecta_fraction), p.stellar_mass_limit);
+        if survivor >= 0.80 * total {
+            shed_stellar_debris(first, second, impact, survivor, mat);
+            return NO_CONTACT;
+        }
+    }
+    rebound_stars(first, second, impact, escape_speed, directness);
+    return NO_CONTACT;
+}
+
+fn resolve_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, bound: bool) -> u32 {
+    if p.stellar_merger_first != 0u {
+        return resolve_stars_with_mergers(first, second, impact, escape_speed, bound);
+    }
+    let speed_squared = dot(impact.relative, impact.relative);
+    let directness = impact_directness(impact, speed_squared);
     let total = impact.masses.x + impact.masses.y;
     let donor = min(impact.masses.x, impact.masses.y);
     // Keep small-particle accretion and gentle light encounters available for
@@ -425,9 +479,15 @@ fn resolve_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, bou
         scatter_stars(first, second, impact, escape_speed);
         return NO_CONTACT;
     }
-    let over_limit = total > p.stellar_mass_limit;
-    if bound && !over_limit { return coalesce(first, second, impact); }
+    if bound && total <= p.stellar_mass_limit { return coalesce(first, second, impact); }
 
+    rebound_stars(first, second, impact, escape_speed, directness);
+    return NO_CONTACT;
+}
+
+fn rebound_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, directness: f32) {
+    let over_limit = impact.masses.x + impact.masses.y > p.stellar_mass_limit;
+    let donor = min(impact.masses.x, impact.masses.y);
     let transfer = max(0.0, min(donor - p.minimum_mass, donor * mix(0.04, 0.18, directness)));
     let room = max(vec2(0.0), vec2(p.stellar_mass_limit) - impact.masses);
     let requested = select(-transfer, transfer, impact.masses.x <= impact.masses.y);
@@ -435,7 +495,6 @@ fn resolve_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, bou
     // Even when neither star can grow, equal amounts can trade places along with their spin.
     let swap = select(0.0, 0.05 * donor, over_limit);
     rebound(first, second, impact, escape_speed, vec2(swap) + max(vec2(0.0), vec2(net, -net)));
-    return NO_CONTACT;
 }
 
 fn resolve_gas_contact(first: u32, second: u32, impact: Impact, kind_a: u32, kind_b: u32) -> u32 {
@@ -465,7 +524,11 @@ fn resolve_pair(first: u32, second: u32, impact: Impact, captured: bool) -> u32 
         }
         return disrupt_star_and_neutron(first, second, impact, speed_squared / escape_squared, sqrt(escape_squared));
     }
-    if !captured && impact.masses.x + impact.masses.y > p.stellar_mass_limit {
+    let total = impact.masses.x + impact.masses.y;
+    if !captured && total > p.stellar_mass_limit && (p.stellar_merger_first == 0u ||
+        (speed_squared >= SHATTER_SPEED_RATIO * SHATTER_SPEED_RATIO * escape_squared &&
+            impact_directness(impact, speed_squared) >= SHATTER_DIRECTNESS &&
+            min(impact.masses.x, impact.masses.y) >= 0.20 * total)) {
         // Keep both parents intact until the parallel burst pass reads them.
         slots[atomicAdd(&counters.stellar_impacts, 1u)].queued = first;
         return NO_CONTACT;
@@ -546,7 +609,8 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
             flash(impact.center);
             return;
         }
-        if speed_sq > escape_sq && third_star_roll(first, second) < THIRD_STAR_CHANCE {
+        if speed_sq > escape_sq && !fast_surface_graze(masses.x + masses.y, radii_sum, speed_sq, distance * distance) &&
+            third_star_roll(first, second) < THIRD_STAR_CHANCE {
             let third = strip_stars(first, second, impact);
             if third != NO_CONTACT {
                 count_result(first, second, third, before);
