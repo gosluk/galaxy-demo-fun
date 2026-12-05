@@ -126,7 +126,7 @@ fn flyby_dipoles_exchange_momentum_and_gas_supplies_black_hole_flux() {
 
 fn scene(id: &str, strength: f32) -> InitialScene {
     let scenario = AVAILABLE.iter().find(|scenario| scenario.id == id).unwrap();
-    let mut scene = (scenario.initialize)(&[]).unwrap();
+    let mut scene = scenario.initial_scene(&scenario.defaults()).unwrap();
     scene.set_magnetic_strength(strength);
     scene
 }

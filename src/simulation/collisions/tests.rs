@@ -386,7 +386,7 @@ fn gpu_binary_scenarios_keep_their_companions_and_feed_the_jets() {
 
     for (id, expected_holes) in [("star-hole-binary", 1), ("double-hole-binary", 2)] {
         let scenario = AVAILABLE.iter().find(|scenario| scenario.id == id).unwrap();
-        let scene = (scenario.initialize)(&[]).unwrap();
+        let scene = scenario.initial_scene(&scenario.defaults()).unwrap();
         let initial = CollisionStats::initial(&scene.bodies);
         assert_eq!(initial.black_holes, expected_holes);
         assert_eq!(initial.stars + initial.black_holes, 2);
@@ -437,7 +437,7 @@ fn gpu_active_galaxies_approach_and_both_launch_dense_jets() {
     use crate::{scenario::AVAILABLE, simulation::Simulation};
 
     let scenario = AVAILABLE.iter().find(|scenario| scenario.id == "active-galaxy").unwrap();
-    let scene = (scenario.initialize)(&[]).unwrap();
+    let scene = scenario.initial_scene(&scenario.defaults()).unwrap();
     let initial = CollisionStats::initial(&scene.bodies);
     assert_eq!(initial.stars, 450_000);
     assert_eq!(initial.black_holes, 2);

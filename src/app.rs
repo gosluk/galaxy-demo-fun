@@ -273,23 +273,24 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
         Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength } => {
-            let (scenario, star_lifetime) = match scenario {
-                Some(scenario) => (scenario, star_lifetime),
-                None => match scenario_picker::choose(star_lifetime)? {
-                    Some((scenario, seconds)) => (scenario, Some(seconds)),
+            let overrides = launch::Overrides { star_retention, star_lifetime, magnetic_strength };
+            let (scenario, values, overrides) = match scenario {
+                Some(scenario) => (scenario, scenario.launch_values(&options)?, overrides),
+                None => match scenario_picker::choose(crate::scenario::DEFAULT.launch_values(&options)?, overrides)? {
+                    Some(selection) => (selection.scenario, selection.values, selection.overrides),
                     None => return Ok(()),
                 },
             };
             #[cfg(target_os = "linux")]
             lower_cpu_priority();
-            let mut scene = (scenario.initialize)(&options)?;
-            if let Some(star_retention) = star_retention {
+            let mut scene = scenario.initial_scene(&values)?;
+            if let Some(star_retention) = overrides.star_retention {
                 scene.star_retention = star_retention;
             }
-            if let Some(seconds) = star_lifetime {
+            if let Some(seconds) = overrides.star_lifetime {
                 scene.set_star_lifetime(seconds);
             }
-            if let Some(scale) = magnetic_strength {
+            if let Some(scale) = overrides.magnetic_strength {
                 scene.set_magnetic_strength(scale);
             }
             (scene, scenario.camera_distance)

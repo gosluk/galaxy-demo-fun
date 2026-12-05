@@ -11,7 +11,9 @@ cargo run --release -- --scenario base --impact 0.85
 cargo run --release -- --scenario base --star-lifetime 7200
 ```
 
-Choose a scenario at launch with `--scenario <name>`. Without that flag, a startup window opens with `base` preselected and a reference for the simulation controls. Pick a scenario and click **OK** or press **Enter**. Use the arrow keys to move through the list and **Escape** to quit. Click **Star lifetime multiplier** or press **Tab** to edit it. The default is 1×. Use 2 for twice the usual lifetimes or 0.5 for half. Mass and remaining fuel still determine when each star runs out of fuel. If supplied, `--star-lifetime` prefills the equivalent multiplier. Run `--list-scenarios` to see available scenarios or `--help` for their launch options.
+Choose a scenario at launch with `--scenario <name>`. Without that flag, the startup window opens with `base` preselected. Select a scenario to see its settings. Use **Previous / Next** or **Page Up / Page Down** for additional pages. Click a value or press **Tab** to edit, or use **− / +** for bounded adjustments and choices. Edits stay with their scenario while the picker is open. **Reset defaults** restores the active scenario or the shared settings, depending on the tab.
+
+The **Shared settings** tab has star lifetime, magnetic strength, and distant-object retention. A lifetime multiplier of 2 gives twice the usual lifetime for each star's mass and fuel. **Keyboard shortcuts** lists the controls for the simulation. Click **Start simulation** or press **Enter** to launch, or press **Escape** to exit the picker. If a value is incomplete or out of range, the picker opens the page with the field to correct. Launch flags prefill their corresponding settings when the picker is open. Run `--list-scenarios` or `--help` for command-line options.
 
 The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only. If you pass `--impact` without `--scenario`, choose `base` in the picker to use it.
 

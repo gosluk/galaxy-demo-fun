@@ -213,7 +213,8 @@ fn compare_base_collision_profiles() {
     use std::time::Duration;
 
     let (device, queue) = gpu().expect("GPU required for the base comparison");
-    let mut scene = (crate::scenario::DEFAULT.initialize)(&[]).unwrap();
+    let scenario = crate::scenario::DEFAULT;
+    let mut scene = scenario.initial_scene(&scenario.defaults()).unwrap();
     scene.stellar_rules.stellar_merger_first = false;
     let stats_out = readback_buffer(&device, std::mem::size_of::<CollisionStats>() as u64);
     let advance = |sim: &Simulation, steps: u32| {

@@ -76,7 +76,7 @@ fn cold_cloud_forms_stars_from_gas() {
         return;
     };
     let scenario = AVAILABLE.iter().find(|scenario| scenario.id == "hydrogen-cloud").unwrap();
-    let scene = (scenario.initialize)(&[]).unwrap();
+    let scene = scenario.initial_scene(&scenario.defaults()).unwrap();
     let initial = CollisionStats::initial(&scene.bodies);
     assert_eq!(initial.stars, 0);
     assert_eq!(initial.gas_clouds, 844_000);

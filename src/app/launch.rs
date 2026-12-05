@@ -1,6 +1,13 @@
 use crate::scenario::{Scenario, AVAILABLE, DEFAULT};
 use crate::simulation::{StarRetention, DEFAULT_STAR_LIFETIME, MAX_STAR_LIFETIME};
 
+#[derive(Clone, Copy)]
+pub(super) struct Overrides {
+    pub star_retention: Option<StarRetention>,
+    pub star_lifetime: Option<f32>,
+    pub magnetic_strength: Option<f32>,
+}
+
 pub(super) enum Launch {
     Help,
     ListScenarios,

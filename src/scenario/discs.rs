@@ -23,6 +23,13 @@ pub(super) struct Progenitor {
 pub(super) enum Rotation {
     Forward,
     Reverse,
+    ForwardAt(f32),
+}
+
+impl Rotation {
+    pub(super) fn from_choice(choice: usize) -> Self {
+        if choice == 0 { Self::Forward } else { Self::Reverse }
+    }
 }
 
 pub(super) struct CentralMass {
@@ -144,6 +151,7 @@ impl Progenitor {
         let tangential = match self.rotation {
             Rotation::Forward => tangential,
             Rotation::Reverse => -tangential,
+            Rotation::ForwardAt(multiplier) => tangential * multiplier,
         };
         let radial = 0.08 * radius * omega * random.centered();
         let velocity = [radial * cos - tangential * sin, radial * sin + tangential * cos, thickness * omega * random.centered()];

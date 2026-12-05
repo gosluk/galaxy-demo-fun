@@ -1,0 +1,372 @@
+use super::{Overrides, Selection};
+use crate::{
+    scenario::{Kind, Parameter, Scenario, AVAILABLE, DEFAULT},
+    simulation::{StarRetention, DEFAULT_STAR_LIFETIME, MAX_STAR_LIFETIME},
+};
+use minifb::Key;
+
+pub(super) const PER_PAGE: usize = 10;
+const LIFETIME: usize = 0;
+const MAGNETIC: usize = 1;
+const RETENTION: usize = 2;
+const RADIUS: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Scenario,
+    Shared,
+    Shortcuts,
+}
+
+pub(super) struct Field {
+    pub spec: Parameter,
+    pub text: String,
+}
+
+impl Field {
+    fn new(spec: Parameter, value: f64) -> Self {
+        let text = value.to_string();
+        let text = if text.len() <= 24 { text } else { format!("{value:e}") };
+        Self { spec, text }
+    }
+
+    pub fn value(&self) -> Option<f64> {
+        self.text.parse().ok().filter(|&value| self.spec.accepts(value))
+    }
+
+    pub fn label_value(&self) -> &str {
+        if let Kind::Choice(choices) = self.spec.kind {
+            choices[self.value().unwrap_or(self.spec.default) as usize]
+        } else {
+            &self.text
+        }
+    }
+}
+
+pub(super) struct Focus {
+    pub index: usize,
+    pub cursor: usize,
+    pub replace: bool,
+}
+
+pub(super) struct Form {
+    pub selected: usize,
+    pub tab: Tab,
+    pub page: usize,
+    pub focus: Option<Focus>,
+    drafts: Vec<Vec<Field>>,
+    shared: [Field; 4],
+}
+
+impl Form {
+    pub fn new(default_values: Vec<f64>, overrides: Overrides) -> Self {
+        let selected = AVAILABLE.iter().position(|s| s.id == DEFAULT.id).expect("default scenario in catalog");
+        let mut drafts: Vec<_> = AVAILABLE.iter().map(|s| scenario_fields(s, &s.defaults())).collect();
+        drafts[selected] = scenario_fields(DEFAULT, &default_values);
+
+        let multiplier = overrides.star_lifetime.map_or(1.0, |seconds| {
+            f64::from(seconds) / f64::from(DEFAULT_STAR_LIFETIME)
+        });
+        let (mode, radius) = match overrides.star_retention {
+            None => (0.0, 100.0),
+            Some(StarRetention::Radius(radius)) => (1.0, f64::from(radius)),
+            Some(StarRetention::Unlimited) => (2.0, 100.0),
+        };
+        let shared = [
+            Field::new(Parameter::number("Star lifetime multiplier", 1.0, 0.01_f64.min(multiplier),
+                (10_000_f64).max(multiplier).min(f64::from(MAX_STAR_LIFETIME / DEFAULT_STAR_LIFETIME)), 0.25), multiplier),
+            Field::new(Parameter::number("Magnetic strength", 1.0, 0.0, 8.0, 0.25),
+                f64::from(overrides.magnetic_strength.unwrap_or(1.0))),
+            Field::new(Parameter::choice("Distant objects", 0.0,
+                &["Scenario default", "Custom radius", "Keep all"]), mode),
+            Field::new(Parameter::number("Retention radius", 100.0, 30_f64.min(radius),
+                10_000_f64.max(radius), 10.0), radius),
+        ];
+        Self { selected, tab: Tab::Scenario, page: 0, focus: None, drafts, shared }
+    }
+
+    pub fn scenario(&self) -> &'static Scenario {
+        AVAILABLE[self.selected]
+    }
+
+    pub fn scenario_radius(&self) -> f32 {
+        match self.scenario().retention() {
+            StarRetention::Radius(radius) => radius,
+            StarRetention::Unlimited => f32::INFINITY,
+        }
+    }
+
+    pub fn fields(&self) -> &[Field] {
+        match self.tab {
+            Tab::Scenario => &self.drafts[self.selected],
+            Tab::Shared => &self.shared[..if self.custom_radius() { 4 } else { 3 }],
+            Tab::Shortcuts => &[],
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> &mut Field {
+        match self.tab {
+            Tab::Scenario => &mut self.drafts[self.selected][index],
+            Tab::Shared => &mut self.shared[index],
+            Tab::Shortcuts => unreachable!("shortcuts has no inputs"),
+        }
+    }
+
+    fn custom_radius(&self) -> bool {
+        self.shared[RETENTION].value() == Some(1.0)
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.fields().len().div_ceil(PER_PAGE).max(1)
+    }
+
+    pub fn visible(&self) -> std::ops::Range<usize> {
+        let start = self.page * PER_PAGE;
+        start..(start + PER_PAGE).min(self.fields().len())
+    }
+
+    pub fn select_adjacent(&mut self, delta: isize) {
+        self.select(self.selected.saturating_add_signed(delta).min(AVAILABLE.len() - 1));
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.set_tab(Tab::Scenario);
+    }
+
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.page = 0;
+        self.focus = None;
+    }
+
+    pub fn turn_page(&mut self, delta: isize) {
+        self.page = self.page.saturating_add_signed(delta).min(self.page_count() - 1);
+        self.focus = None;
+    }
+
+    pub fn reset(&mut self) {
+        match self.tab {
+            Tab::Scenario => {
+                let scenario = self.scenario();
+                self.drafts[self.selected] = scenario_fields(scenario, &scenario.defaults());
+            }
+            Tab::Shared => {
+                for field in &mut self.shared {
+                    field.text = field.spec.default.to_string();
+                }
+                self.shared[RADIUS].text = self.scenario_radius().to_string();
+            }
+            Tab::Shortcuts => {}
+        }
+        self.focus = None;
+    }
+
+    pub fn focus(&mut self, index: usize) {
+        let cursor = self.fields()[index].text.len();
+        self.focus = Some(Focus { index, cursor, replace: true });
+    }
+
+    pub fn tab_focus(&mut self, backwards: bool) {
+        let visible = self.visible();
+        if visible.is_empty() {
+            return;
+        }
+        let next = match (self.focus.as_ref(), backwards) {
+            (None, false) => Some(visible.start),
+            (None, true) => Some(visible.end - 1),
+            (Some(focus), false) if focus.index + 1 < visible.end => Some(focus.index + 1),
+            (Some(focus), true) if focus.index > visible.start => Some(focus.index - 1),
+            _ => None,
+        };
+        self.focus = None;
+        if let Some(index) = next {
+            self.focus(index);
+        }
+    }
+
+    pub fn step(&mut self, index: usize, direction: isize) {
+        let field = self.field_mut(index);
+        let current = field.value().unwrap_or(field.spec.default);
+        let delta = direction as f64 * field.spec.step;
+        let rounded = ((current + delta) * 1e12).round() / 1e12;
+        field.text = rounded.clamp(field.spec.min, field.spec.max).to_string();
+        self.focus(index);
+    }
+
+    pub fn edit(&mut self, key: Key, ctrl: bool) {
+        let Some(mut focus) = self.focus.take() else { return };
+        let field = self.field_mut(focus.index);
+        if matches!(field.spec.kind, Kind::Choice(_)) {
+            let index = focus.index;
+            self.focus = Some(focus);
+            match key {
+                Key::Left | Key::Down => self.step(index, -1),
+                Key::Right | Key::Up => self.step(index, 1),
+                _ => {}
+            }
+            return;
+        }
+        if ctrl && key == Key::A {
+            focus.replace = true;
+        } else {
+            edit_number(&mut field.text, &mut focus, key);
+        }
+        self.focus = Some(focus);
+    }
+
+    pub fn error(&self) -> Option<(Tab, usize, &'static str)> {
+        if let Some(field) = self.drafts[self.selected].iter().position(|f| f.value().is_none()) {
+            return Some((Tab::Scenario, field, self.drafts[self.selected][field].spec.label));
+        }
+        let shared_len = if self.custom_radius() { 4 } else { 3 };
+        self.shared[..shared_len].iter().position(|f| f.value().is_none())
+            .map(|field| (Tab::Shared, field, self.shared[field].spec.label))
+    }
+
+    pub fn reveal_error(&mut self) {
+        if let Some((tab, index, _)) = self.error() {
+            self.set_tab(tab);
+            self.page = index / PER_PAGE;
+            self.focus(index);
+        }
+    }
+
+    pub fn selection(&self) -> Option<Selection> {
+        let values = self.drafts[self.selected].iter().map(Field::value).collect::<Option<Vec<_>>>()?;
+        let star_lifetime = self.shared[LIFETIME].value()? * f64::from(DEFAULT_STAR_LIFETIME);
+        let magnetic_strength = self.shared[MAGNETIC].value()?;
+        let star_retention = match self.shared[RETENTION].value()? as usize {
+            1 => Some(StarRetention::Radius(self.shared[RADIUS].value()? as f32)),
+            2 => Some(StarRetention::Unlimited),
+            _ => None,
+        };
+        Some(Selection {
+            scenario: self.scenario(),
+            values,
+            overrides: Overrides {
+                star_retention,
+                star_lifetime: Some(star_lifetime as f32),
+                magnetic_strength: Some(magnetic_strength as f32),
+            },
+        })
+    }
+}
+
+fn scenario_fields(scenario: &Scenario, values: &[f64]) -> Vec<Field> {
+    scenario.parameters.iter().zip(values).map(|(&spec, &value)| Field::new(spec, value)).collect()
+}
+
+fn edit_number(text: &mut String, focus: &mut Focus, key: Key) {
+    match key {
+        Key::Left | Key::Right | Key::Home | Key::End => {
+            focus.cursor = match key {
+                Key::Left if !focus.replace => focus.cursor.saturating_sub(1),
+                Key::Right if !focus.replace => (focus.cursor + 1).min(text.len()),
+                Key::Left | Key::Home => 0,
+                _ => text.len(),
+            };
+            focus.replace = false;
+        }
+        Key::Backspace | Key::Delete if focus.replace => {
+            text.clear();
+            focus.cursor = 0;
+            focus.replace = false;
+        }
+        Key::Backspace if focus.cursor > 0 => {
+            focus.cursor -= 1;
+            text.remove(focus.cursor);
+        }
+        Key::Delete if focus.cursor < text.len() => {
+            text.remove(focus.cursor);
+        }
+        _ => {
+            if let Some(character) = numeric_character(key) {
+                if focus.replace {
+                    text.clear();
+                    focus.cursor = 0;
+                    focus.replace = false;
+                }
+                if text.len() < 24 {
+                    text.insert(focus.cursor, character);
+                    focus.cursor += 1;
+                }
+            }
+        }
+    }
+}
+
+fn numeric_character(key: Key) -> Option<char> {
+    let code = key as u8;
+    for zero in [Key::Key0 as u8, Key::NumPad0 as u8] {
+        if (zero..zero + 10).contains(&code) {
+            return Some(char::from(b'0' + code - zero));
+        }
+    }
+    match key {
+        Key::Period | Key::NumPadDot | Key::Comma => Some('.'),
+        Key::Minus | Key::NumPadMinus => Some('-'),
+        Key::E => Some('e'),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form() -> Form {
+        Form::new(DEFAULT.defaults(), Overrides {
+            star_retention: None,
+            star_lifetime: Some(7200.0),
+            magnetic_strength: None,
+        })
+    }
+
+    #[test]
+    fn edits_stay_with_their_scenario_and_reach_the_initializer() {
+        let mut form = form();
+        form.step(0, 1);
+        let ringmaker = AVAILABLE.iter().position(|s| s.id == "ringmaker").unwrap();
+        form.select(ringmaker);
+        let count = form.fields().iter().position(|f| f.spec.label == "Disc stars").unwrap();
+        form.focus(count);
+        for key in [Key::Key1, Key::Key0, Key::Key0, Key::Key0] {
+            form.edit(key, false);
+        }
+        let selected = form.selection().unwrap();
+        assert_eq!(selected.overrides.star_lifetime, Some(7200.0));
+        let scene = selected.scenario.initial_scene(&selected.values).unwrap();
+        assert_eq!(scene.bodies.len(), 1_000 + 768 + 1);
+        form.select(0);
+        assert_eq!(form.fields()[0].value(), Some(0.28));
+        form.select(ringmaker);
+        assert_eq!(form.fields()[count].value(), Some(1000.0));
+        form.reset();
+        assert_eq!(form.fields()[count].value(), Some(320_000.0));
+    }
+
+    #[test]
+    fn incomplete_and_out_of_range_inputs_reveal_their_page() {
+        let mut form = form();
+        form.turn_page(1);
+        let index = form.visible().start;
+        form.focus(index);
+        form.edit(Key::Key9, false);
+        form.turn_page(-1);
+        assert!(form.selection().is_none());
+        form.reveal_error();
+        assert_eq!(form.page, 1);
+        assert_eq!(form.focus.as_ref().unwrap().index, index);
+        form.reset();
+        assert!(form.selection().is_some());
+
+        form.set_tab(Tab::Shared);
+        form.focus(LIFETIME);
+        form.edit(Key::Key0, false);
+        assert!(form.selection().is_none());
+        form.edit(Key::Period, false);
+        form.edit(Key::Key5, false);
+        assert_eq!(form.selection().unwrap().overrides.star_lifetime, Some(1440.0));
+    }
+}
