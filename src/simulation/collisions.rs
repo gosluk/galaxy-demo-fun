@@ -1,6 +1,6 @@
 use wgpu::util::DeviceExt;
 
-use super::{body_shader, Body, SOFTENING, WORKGROUP};
+use super::{body_shader, Body, BLACK_HOLE, BURNING, HYDROGEN_CLOUD, INITIAL_HYDROGEN, NEUTRON, SOFTENING, WORKGROUP};
 
 const SPARK_STRIDE: u32 = 1024;
 const FLASHES_PER_STEP: u32 = 512;
@@ -17,14 +17,22 @@ pub struct CollisionStats {
     pub stars: u32,
     pub black_holes: u32,
     pub resolved: u32,
+    pub neutron_stars: u32,
+    pub gas_clouds: u32,
 }
 
 impl CollisionStats {
     pub fn initial(bodies: &[Body]) -> Self {
         let mut stats = Self::default();
         for body in bodies.iter().filter(|body| body.position_mass[3] > 0.0) {
-            stats.stars += u32::from(body.velocity_radius[3] > 0.0);
-            stats.black_holes += u32::from(body.velocity_radius[3] < 0.0);
+            if body.velocity_radius[3] == 0.0 { continue; }
+            match body.kind {
+                BURNING => stats.stars += 1,
+                BLACK_HOLE => stats.black_holes += 1,
+                NEUTRON => stats.neutron_stars += 1,
+                HYDROGEN_CLOUD => stats.gas_clouds += 1,
+                _ => unreachable!("unknown stellar material"),
+            }
         }
         stats
     }
@@ -61,8 +69,14 @@ impl StellarRules {
         }
     }
 
-    pub(super) fn star_radius(self, mass: f32) -> f32 {
-        self.reference_radius * (mass / self.reference_mass).cbrt()
+    pub(super) fn ignite(self, star: &mut Body, hydrogen: f32) {
+        let ratio = star.position_mass[3] / self.reference_mass;
+        star.base_radius = self.reference_radius * ratio.powf(if ratio < 1.0 { 0.8 } else { 0.55 });
+        star.kind = BURNING;
+        star.hydrogen = hydrogen;
+        star.burn_rate = INITIAL_HYDROGEN / (720.0 / ratio.powf(1.8)).clamp(12.0, 6000.0);
+        let spent = (1.0 - hydrogen / INITIAL_HYDROGEN).clamp(0.0, 1.0);
+        star.velocity_radius[3] = star.base_radius * (1.0 + 1.6 * spent * spent);
     }
 
     pub(super) fn capture_radius(self, mass: f32) -> f32 {
@@ -103,6 +117,8 @@ pub(super) struct Collisions {
     bucket_groups: u32,
     find: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
+    burn: wgpu::ComputePipeline,
+    explode: wgpu::ComputePipeline,
     sparks: wgpu::ComputePipeline,
     body_groups: u32,
 }
@@ -139,7 +155,8 @@ impl Collisions {
         let counters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Collision counters and live populations"),
             contents: bytemuck::cast_slice(&[
-                0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved, 0,
+                0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved,
+                initial_stats.neutron_stars, initial_stats.gas_clouds, 0, 0, 0, 0,
             ]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
@@ -149,7 +166,7 @@ impl Collisions {
         );
         let entries = storage("Collision grid entries", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
         let choices = storage("First contact chosen by each body", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
-        let vacant = storage("Reusable body slots", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
+        let vacant = storage("Vacant and exhausted body slot lists", u64::from(capacity) * 8, wgpu::BufferUsages::empty());
         let lights = storage("Proximity sparks and collision flashes", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
         let buffers = [&params, bodies, motion, &buckets, &entries, &choices, &vacant, &counters, &lights];
         let entries = std::array::from_fn::<_, 9, _>(|index| wgpu::BindGroupLayoutEntry {
@@ -172,7 +189,8 @@ impl Collisions {
         let module = body_shader(
             device, "Stellar collisions and jets", concat!(
                 include_str!("spin.wgsl"), "\n", include_str!("collisions.wgsl"), "\n",
-                include_str!("collision_grid.wgsl"), "\n", include_str!("jets.wgsl"),
+                include_str!("collision_grid.wgsl"), "\n", include_str!("jets.wgsl"), "\n",
+                include_str!("stellar.wgsl"), "\n", include_str!("black_hole_burst.wgsl"),
             ),
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -187,6 +205,7 @@ impl Collisions {
             bucket_groups: bucket_count.div_ceil(WORKGROUP),
             begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
             resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
+            burn: pipeline("burn_fuel"), explode: pipeline("explode_stars"),
         }
     }
 
@@ -216,6 +235,10 @@ impl Collisions {
         pass.dispatch_workgroups(self.light_count.div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.resolve);
         pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.burn);
+        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.explode);
+        pass.dispatch_workgroups(self.body_groups.min(128), 1, 1);
     }
 }
 

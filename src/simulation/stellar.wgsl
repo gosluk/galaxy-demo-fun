@@ -1,0 +1,181 @@
+// Bulk composition only. For noncompact matter M_H = M*X and M_He = M*(1-X).
+struct Material { kind: u32, hydrogen: f32 }
+
+const FRESH_HYDROGEN = 0.72;
+const PARCELS_PER_BURST = 2048u;
+const IGNITION_MASS_RATIO = 0.08;
+
+fn material(body: Body) -> Material { return Material(body.kind, body.hydrogen); }
+
+fn stellar_product(mass: f32, hydrogen: f32) -> Material {
+    if mass >= p.collapse_mass { return Material(BLACK_HOLE, 0.0); }
+    return Material(BURNING, hydrogen);
+}
+
+fn compact_product(mass: f32) -> Material {
+    return Material(select(NEUTRON, BLACK_HOLE, mass >= 2.4 * p.reference_mass), 0.0);
+}
+
+fn physical_base(mass: f32, kind: u32) -> f32 {
+    let m = mass / p.reference_mass;
+    switch kind {
+        case BLACK_HOLE: { return p.reference_radius * (4.24e-6 * m); }
+        case NEUTRON: { return p.reference_radius * 1.72e-5; }
+        case HYDROGEN_CLOUD: { return p.reference_radius * (2.8 * pow(m, 1.0 / 3.0)); }
+        default: { return p.reference_radius * pow(m, select(0.55, 0.8, m < 1.0)); }
+    }
+}
+
+fn expanded_radius(base: f32, hydrogen: f32) -> f32 {
+    let spent = clamp(1.0 - hydrogen / FRESH_HYDROGEN, 0.0, 1.0);
+    return base * (1.0 + 1.6 * spent * spent);
+}
+
+fn interaction_radius(mass: f32, mat: Material, base: f32) -> f32 {
+    switch mat.kind {
+        case BLACK_HOLE: { return -p.capture_radius_at_collapse * (mass / p.collapse_mass); }
+        case NEUTRON: { return -max(base, 0.10 * p.reference_radius); }
+        case BURNING: { return expanded_radius(base, mat.hydrogen); }
+        default: { return base; }
+    }
+}
+
+fn product_radius(mass: f32, mat: Material) -> f32 {
+    return interaction_radius(mass, mat, physical_base(mass, mat.kind));
+}
+
+fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>, spin: vec3<f32>, mat: Material) -> Body {
+    let base = physical_base(mass, mat.kind);
+    let radius = interaction_radius(mass, mat, base);
+    var burn = 0.0;
+    if mat.kind == BURNING {
+        burn = FRESH_HYDROGEN / clamp(720.0 / pow(mass / p.reference_mass, 1.8), 12.0, 6000.0);
+    }
+    return Body(vec4(position, mass), vec4(velocity, radius), select(style, vec4(0.0), radius < 0.0),
+        spin, select(0u, BURST_JUST_ARMED, mat.kind == BLACK_HOLE && base >= hole_burst_radius()),
+        mat.kind, mat.hydrogen, base, burn);
+}
+
+@compute @workgroup_size(128)
+fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    // Birth slots were vacant in this step's snapshot. Start their clocks next step.
+    if i >= p.capacity || paths[i].start_mass.w <= 0.0 { return; }
+    if bodies[i].kind == BLACK_HOLE {
+        // A triggering capture resolves as one hole for this step. An older
+        // pending event survives further accretion even in a crowded core.
+        if bodies[i].burst_pending == BURST_JUST_ARMED {
+            bodies[i].burst_pending = BURST_READY;
+        } else if bodies[i].burst_pending == BURST_READY || bodies[i].base_radius == hole_burst_radius() {
+            bodies[i].burst_pending = BURST_READY;
+            let e = atomicAdd(&counters.bursting_holes, 1u);
+            slots[p.capacity - 1u - e].exhausted = i;
+        }
+        return;
+    }
+    if bodies[i].velocity_radius.w <= 0.0 { return; }
+    if bodies[i].kind == HYDROGEN_CLOUD {
+        // A coarse parcel can already be self-gravitating when the pool is full.
+        let gas = bodies[i];
+        if gas.position_mass.w >= IGNITION_MASS_RATIO * p.reference_mass {
+            let star = remnant(gas.position_mass.xyz, gas.velocity_radius.xyz, gas.position_mass.w,
+                gas.appearance, gas.spin.xyz, stellar_product(gas.position_mass.w, gas.hydrogen));
+            bodies[i] = star;
+            change_population(population(star) - population(gas));
+        }
+        return;
+    }
+    let fuel = max(0.0, bodies[i].hydrogen - p.dt * bodies[i].burn_rate);
+    bodies[i].hydrogen = fuel;
+    bodies[i].velocity_radius.w = expanded_radius(bodies[i].base_radius, fuel);
+    if fuel == 0.0 && atomicLoad(&counters.allocated) < atomicLoad(&counters.free_count) {
+        slots[atomicAdd(&counters.exhausted, 1u)].exhausted = i;
+    }
+}
+
+fn sphere_direction(seed: u32) -> vec3<f32> {
+    let z = 2.0 * random_unit(seed) - 1.0;
+    let angle = 6.2831853 * random_unit(seed ^ 0x995c2a17u);
+    let r = sqrt(max(0.0, 1.0 - z*z));
+    return vec3(r * cos(angle), r * sin(angle), z);
+}
+
+// Antipodal pairs cancel their momenta. An odd final triple forms an equilateral fan.
+fn ejecta_ray(i: u32, count: u32, seed: u32) -> vec4<f32> {
+    if count >= 3u && count % 2u == 1u && i >= count - 3u {
+        let axis = sphere_direction(seed);
+        let helper = select(vec3(1., 0., 0.), vec3(0., 1., 0.), abs(axis.x) > 0.75);
+        let side = normalize(cross(axis, helper));
+        let angle = 2.0943951 * f32(i - (count - 3u));
+        return vec4(axis * cos(angle) + side * sin(angle), 1.0);
+    }
+    let pair = i / 2u;
+    // Correlated directions make knots of cool gas that can accrete locally.
+    let knot = sphere_direction(seed ^ ((pair % 4u) * 0x63d83595u));
+    let noise = seed ^ (pair * 0xd1b54a35u);
+    let direction = normalize(knot + 0.045 * sphere_direction(noise ^ 0x94d049bbu));
+    return vec4(select(direction, -direction, i % 2u == 1u), 0.97 + 0.06 * random_unit(noise));
+}
+
+var<workgroup> progenitor: Body;
+var<workgroup> burst_budget: vec4<u32>;
+
+@compute @workgroup_size(128)
+fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>,
+                 @builtin(local_invocation_index) lane: u32) {
+    if lane == 0u {
+        let free = atomicLoad(&counters.free_count);
+        let used = min(product_slots(free), atomicLoad(&counters.allocated));
+        let requested_holes = atomicLoad(&counters.bursting_holes);
+        let holes = min(requested_holes, (free - used) / EXTRA_BURST_SLOTS);
+        let available = select(0u, free - used - holes * EXTRA_BURST_SLOTS, holes == requested_holes);
+        burst_budget = vec4(used, available, min(atomicLoad(&counters.exhausted), available), holes);
+    }
+    let budget = workgroupUniformLoad(&burst_budget);
+    for (var e = group.x; e < budget.w; e += groups.x) {
+        let parent = slots[p.capacity - 1u - e].exhausted;
+        burst_hole(parent, budget.x + e * EXTRA_BURST_SLOTS, lane);
+    }
+    let used = budget.x + budget.w * EXTRA_BURST_SLOTS;
+    let available = budget.y;
+    let events = budget.z;
+    // Every executing group uses the same immutable post-collision slot snapshot.
+    for (var e = group.x; e < events; e += groups.x) {
+        let share = available / events;
+        let extra = available % events;
+        let count = min(PARCELS_PER_BURST, share + u32(e < extra));
+        let offset = used + e * min(share, PARCELS_PER_BURST) + select(min(e, extra), 0u, share >= PARCELS_PER_BURST);
+        let parent = slots[e].exhausted;
+        if lane == 0u { progenitor = bodies[parent]; }
+        workgroupBarrier();
+        let star = progenitor;
+        let mass = star.position_mass.w;
+        let core = 0.28 * mass;
+        let ejecta = mass - core;
+        let parcel = ejecta / f32(count);
+        let seed = (parent * 0x9e3779b9u) ^ counters.step_index;
+        let size = max(32.0 * p.reference_radius, 3.0 * star.velocity_radius.w);
+        let speed = max(0.004, sqrt(2.0 * mass / p.gravity_softening));
+        let center = star.position_mass.xyz;
+        let velocity = star.velocity_radius.xyz;
+        if lane == 0u {
+            var recoil = vec3(0.);
+            if count == 1u { let ray = ejecta_ray(0u, count, seed); recoil = ray.xyz * ray.w * (ejecta / mass); }
+            let mat = compact_product(core);
+            bodies[parent] = remnant(center - size * recoil, velocity - speed * recoil,
+                core, vec4(0.), star.spin.xyz, mat);
+            atomicSub(&counters.stars, 1u);
+            if mat.kind == NEUTRON { atomicAdd(&counters.neutron_stars, 1u); }
+            else { atomicAdd(&counters.black_holes, 1u); }
+            atomicAdd(&counters.gas_clouds, count);
+            flash(center);
+        }
+        for (var i = lane; i < count; i += 128u) {
+            let ray = ejecta_ray(i, count, seed);
+            let displacement = ray.xyz * ray.w * select(1.0, core / mass, count == 1u);
+            bodies[slots[offset + i].vacant] = remnant(center + size * displacement,
+                velocity + speed * displacement, parcel, vec4(1., 0.42, 0.20, 1.), vec3(0.), Material(HYDROGEN_CLOUD, 1.0));
+        }
+        workgroupBarrier();
+    }
+}

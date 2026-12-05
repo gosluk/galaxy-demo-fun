@@ -16,15 +16,26 @@ const SPARE_BODIES: usize = 32_768;
 const GALACTIC_JET_SPARE_BODIES: usize = 98_304;
 const BODY_SHADER: &str = include_str!("body.wgsl");
 
-// A positive radius marks a star, a negative radius marks a black hole, and
-// zero marks collisionless halo mass. Zero mass marks an unoccupied slot.
+// Matches body.wgsl. Signed interaction radii distinguish compact bodies from
+// stars/clouds. A zero radius is collisionless, a zero mass is vacant.
+pub(crate) const BURNING: u32 = 0;
+pub(crate) const BLACK_HOLE: u32 = 1;
+pub(crate) const NEUTRON: u32 = 2;
+pub(crate) const HYDROGEN_CLOUD: u32 = 3;
+pub(crate) const INITIAL_HYDROGEN: f32 = 0.72;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Body {
     pub position_mass: [f32; 4],
     pub velocity_radius: [f32; 4],
     pub appearance: [f32; 4],
-    pub spin: [f32; 4], // Intrinsic angular momentum in world coordinates; w is padding.
+    pub spin: [f32; 3], // Intrinsic angular momentum in world coordinates.
+    pub burst_pending: u32,
+    pub kind: u32,
+    pub hydrogen: f32, // Mass fraction. In ordinary matter helium is its complement.
+    pub base_radius: f32, // Fresh stellar radius or physical compact radius.
+    pub burn_rate: f32, // Hydrogen fraction consumed per simulated second.
 }
 
 impl Body {
@@ -33,7 +44,8 @@ impl Body {
             position_mass: [x, y, z, mass],
             velocity_radius: [vx, vy, vz, 0.0],
             appearance: [0.0; 4],
-            spin: [0.0; 4],
+            spin: [0.0; 3], burst_pending: 0,
+            kind: BURNING, hydrogen: 0.0, base_radius: 0.0, burn_rate: 0.0,
         }
     }
 }
@@ -76,8 +88,12 @@ impl InitialScene {
         }
     }
 
-    pub fn star_radius(&self, mass: f32) -> f32 {
-        self.stellar_rules.star_radius(mass)
+    pub fn ignite(&self, star: &mut Body, hydrogen: f32) {
+        self.stellar_rules.ignite(star, hydrogen);
+    }
+
+    pub fn horizon_radius(&self, mass: f32) -> f32 {
+        self.reference_radius() * 4.24e-6 * (mass / self.stellar_rules.reference_mass)
     }
 
     pub fn capture_radius(&self, mass: f32) -> f32 {

@@ -36,6 +36,7 @@ fn emit_jets(index: u32) {
     }
     // Use independent draws and update the same hole after each ejection.
     for (var packet = 0u; packet < packets; packet++) {
+        if bodies[index].burst_pending != 0u || bodies[index].base_radius == hole_burst_radius() { break; }
         emit_jet(index, seed ^ (packet * 0x94d049bbu));
     }
 }
@@ -48,14 +49,11 @@ fn emit_jet(index: u32, seed: u32) {
     let spin = hole.spin.xyz;
     let spin_magnitude = length(spin);
     if spin_magnitude == 0.0 { return; }
-    let requested = p.minimum_mass * mix(0.5, 1.0, random_unit(seed ^ 0xc2b2ae35u));
-    var packet_mass = select(requested, 0.22 * requested, p.jet_profile == JET_PROFILE_PROMINENT);
-    if p.jet_profile == JET_PROFILE_GALACTIC {
-        // Deduct at least one representable mass step so the nucleus can
-        // still emit tiny packets even when its mass dwarfs theirs.
-        let next_lower_mass = bitcast<f32>(bitcast<u32>(mass) - 1u);
-        packet_mass = max(packet_mass, mass - next_lower_mass);
-    }
+    // One successful emission condenses directly into one hydrogen star.
+    let next_lower_mass = bitcast<f32>(bitcast<u32>(mass) - 1u);
+    // Compact binaries use a smaller fixed stellar mass to sustain both plumes.
+    let star_mass = select(p.minimum_mass, 0.25 * p.minimum_mass, p.jet_profile == JET_PROFILE_PROMINENT);
+    let packet_mass = max(star_mass, mass - next_lower_mass);
     let remaining = mass - min(packet_mass, 0.01 * mass);
     let ejected = mass - remaining;
     if ejected <= 0.0 { return; }
@@ -66,7 +64,8 @@ fn emit_jet(index: u32, seed: u32) {
 
     let direction = jet_direction(spin / spin_magnitude, seed);
     let hole_radius = abs(hole.velocity_radius.w);
-    let star_radius = member_radius(ejected, false);
+    let newborn = Material(BURNING, 1.0);
+    let star_radius = product_radius(ejected, newborn);
     let fraction = ejected / mass;
     let gap = direction * (1.10 * (hole_radius + star_radius));
     let speed_sample = random_unit(seed ^ 0x27d4eb2fu);
@@ -86,9 +85,11 @@ fn emit_jet(index: u32, seed: u32) {
     let star_spin = spin * min(fraction, star_inertia / hole_inertia);
     let jet_brightness = select(10.0, 12.0, p.jet_profile == JET_PROFILE_GALACTIC);
     let style = vec4(1.0, 0.52, 0.33, select(jet_brightness, 2.2, p.jet_profile == JET_PROFILE_STANDARD));
-    bodies[index] = remnant(center - gap * fraction, velocity - launch * fraction,
-        remaining, vec4(0.0), spin - star_spin, true);
+    var remaining_hole = remnant(center - gap * fraction, velocity - launch * fraction,
+        remaining, vec4(0.0), spin - star_spin, Material(BLACK_HOLE, 0.0));
+    remaining_hole.burst_pending = select(0u, BURST_JUST_ARMED, crossed_burst_radius(hole.base_radius, remaining_hole.base_radius));
+    bodies[index] = remaining_hole;
     bodies[slot] = remnant(center + gap * (1.0 - fraction), velocity + launch * (1.0 - fraction),
-        ejected, style, star_spin, false);
+        ejected, style, star_spin, newborn);
     atomicAdd(&counters.stars, 1u);
 }

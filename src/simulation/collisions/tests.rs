@@ -2,6 +2,8 @@ use super::*;
 use crate::simulation::Body;
 use bytemuck::{Pod, Zeroable};
 
+mod lifecycle;
+
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(async {
         let adapter = wgpu::Instance::default().request_adapter(&wgpu::RequestAdapterOptions::default()).await?;
@@ -57,7 +59,7 @@ fn readback<T: Pod>(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<T> {
 fn star(rules: StellarRules, x: f32, y: f32, vx: f32, mass_ratio: f32) -> Body {
     let mass = mass_ratio * rules.reference_mass;
     let mut body = Body::new([x, y, 0.0], [vx, 0.003, 0.0], mass);
-    body.velocity_radius[3] = rules.star_radius(mass);
+    rules.ignite(&mut body, INITIAL_HYDROGEN);
     body.appearance = [0.7, 0.8, 1.0, 0.4];
     body
 }
@@ -67,8 +69,9 @@ fn black_hole(rules: StellarRules, x: f32, y: f32, mass_ratio: f32) -> Body {
     let radius = mass_ratio * rules.capture_radius_at_collapse;
     let mut body = Body::new([x, y, 0.0], [0.0; 3], mass);
     body.velocity_radius[3] = -radius;
+    body.kind = BLACK_HOLE;
     let spin = 0.4 * mass * radius * 0.04;
-    body.spin = [0.36 * spin, -0.48 * spin, 0.80 * spin, 0.0];
+    body.spin = [0.36 * spin, -0.48 * spin, 0.80 * spin];
     body
 }
 
@@ -121,7 +124,7 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
     let new_star = |x, y, vx, ratio| {
         let mut body = star(rules, x, y, vx, ratio);
         let scale = body.position_mass[3] * body.velocity_radius[3];
-        body.spin = [0.006 * scale, -0.004 * scale, 0.008 * scale, 0.0];
+        body.spin = [0.006 * scale, -0.004 * scale, 0.008 * scale];
         body
     };
 
@@ -129,7 +132,7 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
     let (merged, light) = step(&device, &queue, &slow, rules, 1);
     assert_conserved(&slow, &merged, 1, rules.reference_mass);
     assert!(merged[0].velocity_radius[3] > slow[0].velocity_radius[3]);
-    assert_eq!(merged[1].spin, [0.0; 4]);
+    assert_eq!(merged[1].spin, [0.0; 3]);
     assert_eq!(light.iter().filter(|l| l[3] > 0.0).count(), 1);
 
     let fast = [new_star(0.0, 0.0, 0.0, 1.0), new_star(0.01, 0.0, -0.6, 1.0), Body::zeroed()];
@@ -213,7 +216,7 @@ fn swept_grid_finds_contacts_across_tiers_tiles_and_workgroups() {
         let mut moving = star(rules, x - sweep * 0.75, y, sweep * 30.0, 1.0);
         moving.velocity_radius[1] = 0.0;
         let mut hole = black_hole(rules, x, y + if miss { 0.01 } else { 0.0 }, 1.0);
-        hole.spin = [0.0; 4];
+        hole.spin = [0.0; 3];
         let pair = if i % 2 == 0 { [hole, moving] } else { [moving, hole] };
         input.extend([pair[0], Body::zeroed(), pair[1]]);
         hits += u32::from(!miss);
@@ -273,6 +276,7 @@ fn gpu_black_hole_spin_deflects_a_flyby_and_collision_takes_priority() {
     let radius = rules.capture_radius_at_collapse;
     let mut hole = Body::new([0.0; 3], [0.0; 3], mass);
     hole.velocity_radius[3] = -radius;
+    hole.kind = BLACK_HOLE;
     let mut passer = star(rules, 0.003, 0.00056, -0.12, 1.0);
     passer.velocity_radius[1] = 0.0;
     let mut deflections = [0.0; 3];
@@ -333,7 +337,7 @@ fn gpu_jets_grow_with_mass_and_eject_tiny_stars_along_both_poles() {
         let x = (index % 32) as f32 * 0.025 - 0.4;
         let y = (index / 32) as f32 * 0.025 - 0.4;
         let mut hole = black_hole(rules, x, y, [1.0, 6.0, 9.0, 9.0][group]);
-        if group == 3 { hole.spin = [0.0; 4]; }
+        if group == 3 { hole.spin = [0.0; 3]; }
         hole
     }).collect();
     input.resize(HOLES + PER_GROUP, Body::zeroed());
@@ -355,7 +359,8 @@ fn gpu_jets_grow_with_mass_and_eject_tiny_stars_along_both_poles() {
         let mass = star.position_mass[3];
         assert!(star.velocity_radius[3] > 0.0 && hole.velocity_radius[3] < 0.0);
         assert_eq!(mass, before.position_mass[3] - hole.position_mass[3]);
-        assert!((0.49 * rules.minimum_mass..=1.001 * rules.minimum_mass).contains(&mass));
+        assert!((mass / rules.minimum_mass - 1.0).abs() < 0.001);
+        assert_eq!((star.kind, star.hydrogen), (BURNING, 1.0));
         assert!(mass < 0.01 * before.position_mass[3]);
         assert_conserved(&[before], &[hole, *star], 2, rules.reference_mass);
 
@@ -456,7 +461,7 @@ fn gpu_active_galaxies_approach_and_both_launch_dense_jets() {
     let nucleus_mass: f64 = nuclei.iter().map(|body| f64::from(body.position_mass[3])).sum();
     assert!(nucleus_mass > diffuse_mass);
 
-    let dot = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
     let [first_spin, second_spin] = [nuclei[0].spin, nuclei[1].spin];
     let axis_cosine = dot(first_spin, second_spin)
         / (dot(first_spin, first_spin) * dot(second_spin, second_spin)).sqrt();
@@ -577,7 +582,7 @@ fn escaped_stars_leave_the_simulation_and_population_counts() {
     // These overlap, but they are outside the cutoff from the moving system's center.
     let near_origin = star(rules, 2.0, 0.0, 0.0, 1.0);
     let mut hole = black_hole(rules, 124.0, -114.0, 1.0);
-    hole.spin = [0.0; 4];
+    hole.spin = [0.0; 3];
     let mut scene = InitialScene {
         bodies: vec![core, inside, outside, near_origin, near_origin, hole],
         sky: Vec::new(),
@@ -603,7 +608,7 @@ fn escaped_stars_leave_the_simulation_and_population_counts() {
         assert_eq!(bytemuck::cast_slice::<_, u8>(&bodies[2..5]), &[0; 3 * std::mem::size_of::<Body>()]);
         assert_eq!(bodies[5].position_mass[3], hole.position_mass[3]);
         assert_eq!(readback::<CollisionStats>(&device, &stats_out),
-            [CollisionStats { stars: 1, black_holes: 1, resolved: 0 }]);
+            [CollisionStats { stars: 1, black_holes: 1, ..Default::default() }]);
         let remaining: f64 = readback::<MassSample>(&device, &mass_out).iter()
             .map(|sample| f64::from(sample.position_mass[3])).sum();
         let expected: f64 = [core, inside, hole].iter().map(|body| f64::from(body.position_mass[3])).sum();

@@ -41,11 +41,18 @@ fn cell_hash(cell: vec3<i32>, tier: u32) -> u32 {
 
 @compute @workgroup_size(1)
 fn begin_step() {
+    // Allow vacancies to accumulate across steps for an exact-size burst.
+    let free = atomicLoad(&counters.free_count);
+    let used = min(product_slots(free), atomicLoad(&counters.allocated));
+    let deferred = atomicLoad(&counters.bursting_holes) > (free - used) / EXTRA_BURST_SLOTS;
+    counters.burst_reserve = select(0u, EXTRA_BURST_SLOTS, deferred);
     atomicStore(&counters.tiers, 0u);
     atomicStore(&counters.free_count, 0u);
     atomicStore(&counters.allocated, 0u);
     atomicStore(&counters.flash_count, 0u);
     atomicStore(&counters.colliders, 0u);
+    atomicStore(&counters.exhausted, 0u);
+    atomicStore(&counters.bursting_holes, 0u);
     counters.step_index += 1u;
 }
 
@@ -103,7 +110,7 @@ fn insert_path(index: u32) -> u32 {
     if path.start_mass.w <= 0.0 {
         // A star marked for removal still occupies its slot in this snapshot.
         if path.start_mass.w == 0.0 {
-            vacant[atomicAdd(&counters.free_count, 1u)] = index;
+            slots[atomicAdd(&counters.free_count, 1u)].vacant = index;
         }
         return 0u;
     }

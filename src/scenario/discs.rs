@@ -69,15 +69,19 @@ impl Progenitor {
         let mass_per_weight = (0.2 * f64::from(self.mass) / weights) as f32;
         for index in first_star..scene.bodies.len() {
             let mass = scene.bodies[index].position_mass[3] * mass_per_weight;
-            let radius = scene.star_radius(mass);
-            let star = &mut scene.bodies[index];
+            let mut star = scene.bodies[index];
             star.position_mass[3] = mass;
-            star.velocity_radius[3] = radius;
+            // An independent age sample leaves the existing position/spin streams intact.
+            let age_bits = (index as u32).wrapping_mul(0x9e3779b9) >> 8;
+            let hydrogen = 0.72 - 0.38 * (age_bits as f32 / 16777216.0);
+            scene.ignite(&mut star, hydrogen);
+            let radius = star.velocity_radius[3];
             // Seed between 5% and 65% of the rotation rate at a star's surface breakup speed.
             // The sphere inertia factor (2/5) matches moment_of_inertia in spin.wgsl.
             let spin = (0.05 + 0.60 * spin_random.unit()) * (0.4 * mass * radius) * (mass / radius).sqrt();
             let [x, y, z] = scaled(spin_random.direction(), spin);
-            star.spin = [x, y, z, 0.0];
+            star.spin = [x, y, z];
+            scene.bodies[index] = star;
         }
 
         // Match the group's requested center and bulk velocity after sampling.

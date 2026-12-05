@@ -36,6 +36,7 @@ struct Caption {
     following: bool,
     stars: u32,
     black_holes: u32,
+    neutron_stars: u32,
     recent_collisions: u32,
 }
 
@@ -74,7 +75,7 @@ impl Hud {
     ) {
         let caption = Caption {
             viewport, multiplier, limited, following,
-            stars: stats.stars, black_holes: stats.black_holes, recent_collisions,
+            stars: stats.stars, black_holes: stats.black_holes, neutron_stars: stats.neutron_stars, recent_collisions,
         };
         if self.last.as_ref() == Some(&caption) { return; }
         self.rasterize(&caption);
@@ -97,7 +98,7 @@ impl Hud {
         let limit = TextRun::new(&heading, "LIMIT");
         let follow = TextRun::new(&heading, "FOLLOW");
         let population = TextRun::new(&detail, &format!(
-            "{} Stars, {} Black Holes", caption.stars, caption.black_holes,
+            "{} Stars, {} Neutron Stars, {} Black Holes", caption.stars, caption.neutron_stars, caption.black_holes,
         ));
         let collisions = TextRun::new(&detail, &format!("{} Collisions 1s ago", caption.recent_collisions));
 

@@ -32,18 +32,35 @@ Press `+` to double simulation speed and `-` to halve it. The multiplier in the 
 
 Press `P` to pause or resume the simulation. You can still move the camera while paused, and the window title shows the pause state.
 
-Below the multiplier, the display shows the live star and black-hole counts and the approximate number of resolved collisions over the past wall-clock second.
+Below the multiplier, the display shows the live counts of burning stars, neutron stars, and black holes and the approximate number of resolved collisions over the past wall-clock second.
 
 Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
 
-The `base` scenario starts with 636,000 stars and both diffuse haloes. Stars and black holes have mass, a collision radius, and internal spin. Slow hits merge. Fast hits normally exchange mass, with a 25% chance of making a third star on direct hits that have enough material and a free slot. The products preserve mass, linear momentum, and the total of spin and orbital angular momentum. Spin also nudges bodies sideways on very close flybys through a simplified, short range interaction.
+## The stellar cycle
 
-A star that reaches 20 times the initial mean stellar mass becomes a black hole, shown as a hollow violet ring. Its capture radius starts at 1.35 times the reference stellar radius and grows in direct proportion to its mass. Any contact involving a black hole always leaves one black hole, regardless of impact speed.
+This is a toy galaxy designed to recycle material. A star tracks its total mass and hydrogen mass fraction `X`. Its hydrogen mass is `M × X` and helium accounts for the rest. Fusion turns hydrogen into helium at fixed total mass. More massive stars burn faster. Seeded discs contain a range of stellar ages, while newborn jet stars start with pure hydrogen.
 
-Spinning black holes can independently eject tiny red stars in narrow cones around either spin pole. A newly formed black hole rarely emits. The rate quadruples for each additional collapse mass up to a simulation cap. The binary scenarios use more frequent, brighter ejecta that stay visible longer. `active-galaxy` uses a higher-density jet profile and an extra reserve of particle slots. Each ejection removes a small amount of mass and spin from the black hole and gives it a slight recoil.
+The scenario's reference mass and radius play the roles of one solar mass and radius. For a fresh star of relative mass `m`, the radius scales as `m^0.8` below one and `m^0.55` above one. As hydrogen runs out, the star swells to 2.6 times its fresh radius. A reference star starting at 72% hydrogen burns for 720 simulated seconds. The massive companion in `star-hole-binary` starts with about 12 simulated seconds of fuel, making it an easy first explosion to watch.
 
-Stars disappear beyond the scenario's retention radius from the current center of mass. The default is 100 simulation units, and `triple-encounter` uses 300. Use `--retention-radius 500` to set a different distance or `--retention-radius off` to disable star removal. The cutoff includes stars ejected by jets and leaves black holes and dark matter in the simulation.
+At exhaustion the core keeps 28% of the mass and its spin. A core below 2.4 reference masses becomes a neutron star. A heavier core becomes a black hole. The rest bursts out in moving knots of **pure hydrogen**, even though the star has just burned its fuel. This deliberate recycling rule and the accelerated lifetimes are for play. Real supernovae eject a mixture of elements, and most low-mass stars take a different evolutionary path.
 
-Ordinary stars gradate from deep red through orange and gold to white as their radius increases. Their light accumulates with a soft bloom on bright regions. Near passes can make small sparks, and direct star–star collisions produce bright yellow flashes with expanding rings. Galaxies evolve in shared space, so stars can mix, escape, or remain bound to a surviving core.
+A fully resolved explosion releases 2,048 gravitating parcels. Simultaneous explosions share the available GPU body slots. Under pressure, fewer, heavier parcels carry the same mass. An exhausted star keeps its mass and retries if the pool is full. Touching gas parcels stick, and a cloud that collects 0.08 reference masses ignites as a new burning star. Gravity and encounters determine how much gas gathers, escapes, or feeds a compact remnant.
+
+## Encounters and jets
+
+| Encounter | Outcome |
+| --- | --- |
+| Two burning stars | Slow contacts merge. Fast hits exchange mass or strip a third star. Even a narrowly missed surface contact, within 1.2 combined radii, can cause a slow tidal capture or a fast stripping event. A collision product reaching 20 reference masses collapses directly into a black hole. |
+| A neutron star and a burning star | The neutron star usually tears off a second ordinary star. A star over 1.5 times the neutron star's mass can split the neutron star in two if the impact speed exceeds twice the mutual escape speed. The fragments retain their parent's composition or compact identity. Without a spare slot the pair rebounds. |
+| Two neutron stars | They merge into one neutron star below 2.4 reference masses, or one black hole at or above that mass. Accreted gas can also push a neutron star over the limit. |
+| Any contact with a black hole | A single black hole takes the combined mass and angular momentum. A subsequent jet is a separate event. |
+
+Spinning black holes emit small, already-bound hydrogen stars in two 20° cones around the spin axis. Each successful draw produces one star of fixed target mass for the jet profile. The hole supplies the mass and spin and recoils. Larger holes emit more often. The binary and active-galaxy scenarios retain their prominent plumes.
+
+The toy model also gives black holes a size-triggered burst. When the physical horizon grows or shrinks through the radius of the smallest newly ignited star (about 0.133 reference stellar radii), the entire hole becomes **4,096 burning hydrogen stars**. Each takes 1/4,096 of its mass and inherits its full spin magnitude. Their launch directions and spin axes are randomized separately over the sphere. Pairing the directions preserves the moving center of mass and total spin. A waiting hole pauses its jets until 4,095 additional body slots are available. The giant nuclei seeded above the threshold continue their evolution until they cross it.
+
+Ordinary stars render as crisp discs from red through white, and neutron stars render as solid blue discs. Their projected physical radius takes over as you move close enough to resolve them. Unresolved stars keep a small screen footprint. Hollow violet rings mark black holes. The model uses a neutron-star radius of about 12 km and a black-hole horizon of about 2.95 km per solar mass in relative units. The markers and the effective radii used to detect compact encounters are enlarged at galaxy scale. Near misses spark and stellar impacts and supernovae flash yellow. [Compact-object size comparison (NASA-hosted workshop)](https://assets.science.nasa.gov/content/dam/science/astro/programs/physics-of-the-cosmos/events/2025/fourth-tdamm-workshop/presentations/oct-27/TDAMM-Dave-Russell.pdf#page=9)
+
+Burning stars and gas disappear outside the scenario's retention radius from the current center of mass. The default is 100 simulation units, and `triple-encounter` uses 300. Use `--retention-radius 500` to set another distance or `--retention-radius off` to keep distant ejecta. Compact remnants and dark matter stay in the simulation.
 
 For repository structure and editing guidance, see the [code map](CODE_MAP.md).

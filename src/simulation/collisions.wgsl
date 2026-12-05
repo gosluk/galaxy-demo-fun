@@ -24,7 +24,12 @@ struct Counters {
     stars: atomic<u32>,
     black_holes: atomic<u32>,
     resolved: atomic<u32>,
+    neutron_stars: atomic<u32>,
+    gas_clouds: atomic<u32>,
     colliders: atomic<u32>,
+    exhausted: atomic<u32>,
+    bursting_holes: atomic<u32>,
+    burst_reserve: u32,
 }
 
 struct Impact {
@@ -44,7 +49,8 @@ struct Impact {
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read> paths: array<Motion>;
 @group(0) @binding(5) var<storage, read_write> choices: array<atomic<u32>>;
-@group(0) @binding(6) var<storage, read_write> vacant: array<u32>;
+struct SlotLists { vacant: u32, exhausted: u32 }
+@group(0) @binding(6) var<storage, read_write> slots: array<SlotLists>;
 @group(0) @binding(7) var<storage, read_write> counters: Counters;
 @group(0) @binding(8) var<storage, read_write> lights: array<vec4<f32>>;
 
@@ -107,23 +113,6 @@ fn interaction_rank(a: Motion, b: Motion) -> u32 {
     return FLYBY_BIT | (rank << INDEX_BITS);
 }
 
-fn member_radius(mass: f32, hole: bool) -> f32 {
-    if hole {
-        return -p.capture_radius_at_collapse * (mass / p.collapse_mass);
-    }
-    return p.reference_radius * pow(mass / p.reference_mass, 1.0 / 3.0);
-}
-
-fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>, spin: vec3<f32>, hole: bool) -> Body {
-    let is_hole = hole || mass >= p.collapse_mass;
-    return Body(
-        vec4(position, mass),
-        vec4(velocity, member_radius(mass, is_hole)),
-        select(style, vec4(0.0), is_hole),
-        vec4(spin, 0.0),
-    );
-}
-
 fn flash(position: vec3<f32>) {
     let slot = atomicAdd(&counters.flash_count, 1u);
     if slot < p.flashes_per_step {
@@ -139,12 +128,12 @@ fn contact_normal(delta: vec3<f32>, relative: vec3<f32>) -> vec3<f32> {
     return vec3(1.0, 0.0, 0.0);
 }
 
-fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, impact: Impact) {
+fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, mats: array<Material, 3>, impact: Impact) {
     let style_a = bodies[first].appearance;
     let style_b = bodies[second].appearance;
     let mass = masses.x + masses.y + masses.z;
-    let radii = abs(vec3(member_radius(masses.x, masses.x >= p.collapse_mass),
-        member_radius(masses.y, masses.y >= p.collapse_mass), member_radius(masses.z, masses.z >= p.collapse_mass)));
+    let radii = abs(vec3(product_radius(masses.x, mats[0]),
+        product_radius(masses.y, mats[1]), product_radius(masses.z, mats[2])));
     let spacing = 1.45 * max(radii.x, max(radii.y, radii.z));
     let normal = impact.normal;
     let plane_normal = cross(normal, impact.relative);
@@ -175,16 +164,15 @@ fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, impact: I
     let va = impact.velocity + a * expansion + turn_a;
     let vb = impact.velocity + b * expansion + turn_b;
     let vc = impact.velocity + c * expansion + turn_c;
-    bodies[first] = remnant(impact.center + a + va * impact.remainder, va, masses.x, style_a, spin_a, false);
-    bodies[second] = remnant(impact.center + b + vb * impact.remainder, vb, masses.y, style_b, spin_b, false);
+    bodies[first] = remnant(impact.center + a + va * impact.remainder, va, masses.x, style_a, spin_a, mats[0]);
+    bodies[second] = remnant(impact.center + b + vb * impact.remainder, vb, masses.y, style_b, spin_b, mats[1]);
     bodies[third] = remnant(impact.center + c + vc * impact.remainder, vc, masses.z,
-        mix(style_a, style_b, 0.5), spin - spin_a - spin_b, false);
+        mix(style_a, style_b, 0.5), spin - spin_a - spin_b, mats[2]);
 }
 
-fn exchange(first: u32, second: u32, impact: Impact, escape_speed: f32, directness: f32) {
+fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, transfer: f32) {
     let a_donates = impact.masses.x <= impact.masses.y;
     let donor = min(impact.masses.x, impact.masses.y);
-    let transfer = max(0.0, min(donor - p.minimum_mass, donor * mix(0.04, 0.18, directness)));
     let first_mass = impact.masses.x + select(transfer, -transfer, a_donates);
     let total = impact.masses.x + impact.masses.y;
     let second_mass = total - first_mass;
@@ -202,8 +190,16 @@ fn exchange(first: u32, second: u32, impact: Impact, escape_speed: f32, directne
     let outgoing = normal * rebound + slide * sqrt(min(1.0, slide_budget / max(slide_squared, 1e-20)));
     let va = impact.velocity - outgoing * (1.0 - fraction);
     let vb = impact.velocity + outgoing * fraction;
-    let radius_a = abs(member_radius(first_mass, first_mass >= p.collapse_mass));
-    let radius_b = abs(member_radius(second_mass, second_mass >= p.collapse_mass));
+    let h_a = bodies[first].hydrogen;
+    let h_b = bodies[second].hydrogen;
+    var mat_a = material(bodies[first]);
+    var mat_b = material(bodies[second]);
+    if transfer > 0.0 {
+        mat_a = stellar_product(first_mass, select(mix(h_a, h_b, transfer / first_mass), h_a, a_donates));
+        mat_b = stellar_product(second_mass, select(h_b, mix(h_b, h_a, transfer / second_mass), a_donates));
+    }
+    let radius_a = abs(product_radius(first_mass, mat_a));
+    let radius_b = abs(product_radius(second_mass, mat_b));
     let gap = normal * (1.02 * (radius_a + radius_b));
     let spin = impact.angular - reduced_mass * cross(gap, outgoing);
     let carried = select(impact.spins.second, -impact.spins.first, a_donates) * (transfer / donor);
@@ -212,9 +208,9 @@ fn exchange(first: u32, second: u32, impact: Impact, escape_speed: f32, directne
     let correction = spin - impact.spins.first - impact.spins.second;
     let spin_a = impact.spins.first + carried + correction * (inertia_a / (inertia_a + inertia_b));
     bodies[first] = remnant(impact.center - gap * (1.0 - fraction) + va * impact.remainder, va,
-        first_mass, bodies[first].appearance, spin_a, false);
+        first_mass, bodies[first].appearance, spin_a, mat_a);
     bodies[second] = remnant(impact.center + gap * fraction + vb * impact.remainder, vb,
-        second_mass, bodies[second].appearance, spin - spin_a, false);
+        second_mass, bodies[second].appearance, spin - spin_a, mat_b);
 }
 
 fn random_unit(seed: u32) -> f32 {
@@ -230,14 +226,18 @@ fn third_star_roll(first: u32, second: u32) -> f32 {
     return random_unit((first * 0x9e3779b9u) ^ (second * 0x85ebca6bu) ^ counters.step_index);
 }
 
+fn product_slots(free: u32) -> u32 {
+    return free - min(free, counters.burst_reserve);
+}
+
 fn take_vacant_slot() -> u32 {
     let slot = atomicAdd(&counters.allocated, 1u);
-    if slot >= atomicLoad(&counters.free_count) { return NO_CONTACT; }
-    return vacant[slot];
+    if slot >= product_slots(atomicLoad(&counters.free_count)) { return NO_CONTACT; }
+    return slots[slot].vacant;
 }
 
 fn clear_body(index: u32) {
-    bodies[index] = Body(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    bodies[index] = Body();
 }
 
 fn merge(first: u32, second: u32, survivor: Body) -> u32 {
@@ -246,8 +246,7 @@ fn merge(first: u32, second: u32, survivor: Body) -> u32 {
     return NO_CONTACT;
 }
 
-fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
-    let time = candidate_time(a, b) * p.dt;
+fn impact_at(first: u32, second: u32, a: Motion, b: Motion, time: f32) -> Impact {
     let remainder = max(0.0, p.dt - time);
     let masses = vec2(a.start_mass.w, b.start_mass.w);
     let total = masses.x + masses.y;
@@ -263,52 +262,116 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     let spin_b = bodies[second].spin.xyz;
     let angular = spin_a + spin_b + reduced_mass * cross(separation, relative);
 
-    let final_center = center + velocity * remainder;
-    if min(a.velocity_radius.w, b.velocity_radius.w) < 0.0 {
-        return merge(first, second, remnant(final_center, velocity, total, vec4(0.0), angular, true));
-    }
-
-    flash(center);
-    let speed_squared = dot(relative, relative);
-    let radii = vec2(a.velocity_radius.w, b.velocity_radius.w);
-    let escape_squared = 2.0 * total / (radii.x + radii.y);
-    if speed_squared <= escape_squared {
-        let style = mix(bodies[first].appearance, bodies[second].appearance, fraction_b);
-        return merge(first, second, remnant(final_center, velocity, total, style, angular, false));
-    }
+    let radii = abs(vec2(a.velocity_radius.w, b.velocity_radius.w));
     let normal = contact_normal(separation, relative);
     let spins = PairSpin(spin_a, spin_b, vec2(moment_of_inertia(masses.x, radii.x), moment_of_inertia(masses.y, radii.y)));
-    let impact = Impact(center, velocity, normal, relative, angular, spins, masses, radii, reduced_mass * speed_squared, remainder);
-    let directness = clamp(-dot(relative, normal) * inverseSqrt(speed_squared), 0.0, 1.0);
-    if directness >= 0.65 && third_star_roll(first, second) < THIRD_STAR_CHANCE {
-        let third_mass = min(0.28 * total, 2.0 * (min(masses.x, masses.y) - p.minimum_mass));
-        if third_mass >= p.minimum_mass {
-            let third = take_vacant_slot();
-            if third != NO_CONTACT {
-                let first_mass = masses.x - 0.5 * third_mass;
-                let products = vec3(first_mass, total - first_mass - third_mass, third_mass);
-                split_three(first, second, third, products, impact);
-                return third;
-            }
-        }
+    return Impact(center, velocity, normal, relative, angular, spins, masses, radii, reduced_mass * dot(relative, relative), remainder);
+}
+
+fn strip_stars(first: u32, second: u32, impact: Impact) -> u32 {
+    let m = impact.masses;
+    let stripped = min(0.28 * (m.x + m.y), 2.0 * (min(m.x, m.y) - p.minimum_mass));
+    if stripped < p.minimum_mass { return NO_CONTACT; }
+    let third = take_vacant_slot();
+    if third == NO_CONTACT { return NO_CONTACT; }
+    let h = vec2(bodies[first].hydrogen, bodies[second].hydrogen);
+    let mass = vec3(m - 0.5 * stripped, stripped);
+    split_three(first, second, third, mass, array(stellar_product(mass.x, h.x),
+        stellar_product(mass.y, h.y), stellar_product(stripped, 0.5 * (h.x + h.y))), impact);
+    return third;
+}
+
+fn merged_material(a: Body, b: Body) -> Material {
+    let total = a.position_mass.w + b.position_mass.w;
+    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE { return Material(BLACK_HOLE, 0.0); }
+    if a.kind == NEUTRON || b.kind == NEUTRON { return compact_product(total); }
+    let h = mix(a.hydrogen, b.hydrogen, b.position_mass.w / total);
+    if a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD && total < IGNITION_MASS_RATIO * p.reference_mass {
+        return Material(HYDROGEN_CLOUD, h);
     }
-    exchange(first, second, impact, sqrt(escape_squared), directness);
+    return stellar_product(total, h);
+}
+
+fn coalesce(first: u32, second: u32, impact: Impact) -> u32 {
+    let a = bodies[first];
+    let b = bodies[second];
+    let total = impact.masses.x + impact.masses.y;
+    let style = mix(a.appearance, b.appearance, impact.masses.y / total);
+    var survivor = remnant(impact.center + impact.velocity * impact.remainder,
+        impact.velocity, total, style, impact.angular, merged_material(a, b));
+    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE {
+        let previous = max(select(0., a.base_radius, a.kind == BLACK_HOLE),
+            select(0., b.base_radius, b.kind == BLACK_HOLE));
+        let crossed = crossed_burst_radius(previous, survivor.base_radius);
+        survivor.burst_pending = max(max(a.burst_pending, b.burst_pending), select(0u, BURST_JUST_ARMED, crossed));
+    }
+    return merge(first, second, survivor);
+}
+
+fn disrupt_star_and_neutron(first: u32, second: u32, impact: Impact, severity: f32, escape_speed: f32) -> u32 {
+    let a = bodies[first];
+    let b = bodies[second];
+    let neutron_first = a.kind == NEUTRON;
+    let neutron_mass = select(b.position_mass.w, a.position_mass.w, neutron_first);
+    let star_mass = select(a.position_mass.w, b.position_mass.w, neutron_first);
+    // A heavier star in a particularly energetic impact can tear the compact
+    // body in two. Otherwise the compact body strips the ordinary star.
+    let tear_neutron = severity > 4.0 && star_mass > 1.5 * neutron_mass;
+    let donor_first = neutron_first == tear_neutron;
+    var donor = b;
+    if donor_first { donor = a; }
+    let stripped = 0.32 * donor.position_mass.w;
+    let third = take_vacant_slot();
+    if third == NO_CONTACT {
+        rebound(first, second, impact, escape_speed, 0.0);
+        return NO_CONTACT;
+    }
+    let mass = vec3(impact.masses - select(vec2(0., stripped), vec2(stripped, 0.), donor_first), stripped);
+    split_three(first, second, third, mass, array(material(a), material(b), material(donor)), impact);
+    return third;
+}
+
+fn resolve_pair(first: u32, second: u32, impact: Impact) -> u32 {
+    let a = bodies[first];
+    let b = bodies[second];
+    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE { return coalesce(first, second, impact); }
+    if a.kind == HYDROGEN_CLOUD || b.kind == HYDROGEN_CLOUD { return coalesce(first, second, impact); }
+    flash(impact.center);
+    let speed_squared = dot(impact.relative, impact.relative);
+    let escape_squared = 2.0 * (impact.masses.x + impact.masses.y) / (impact.radii.x + impact.radii.y);
+    if a.kind == NEUTRON && b.kind == NEUTRON { return coalesce(first, second, impact); }
+    if a.kind == NEUTRON || b.kind == NEUTRON {
+        return disrupt_star_and_neutron(first, second, impact, speed_squared / escape_squared, sqrt(escape_squared));
+    }
+    if speed_squared <= escape_squared { return coalesce(first, second, impact); }
+    let directness = clamp(-dot(impact.relative, impact.normal) * inverseSqrt(speed_squared), 0.0, 1.0);
+    if directness >= 0.65 && third_star_roll(first, second) < THIRD_STAR_CHANCE {
+        let third = strip_stars(first, second, impact);
+        if third != NO_CONTACT { return third; }
+    }
+    let donor = min(impact.masses.x, impact.masses.y);
+    let transfer = max(0.0, min(donor - p.minimum_mass, donor * mix(0.04, 0.18, directness)));
+    rebound(first, second, impact, sqrt(escape_squared), transfer);
     return NO_CONTACT;
 }
 
-fn population(radius: f32) -> vec2<u32> {
-    return vec2(u32(radius > 0.0), u32(radius < 0.0));
+fn population(body: Body) -> vec4<u32> {
+    if body.position_mass.w == 0.0 || body.velocity_radius.w == 0.0 { return vec4(0u); }
+    return vec4(u32(body.kind == BURNING), u32(body.kind == BLACK_HOLE),
+        u32(body.kind == NEUTRON), u32(body.kind == HYDROGEN_CLOUD));
 }
 
-fn resolve_and_count(first: u32, second: u32, a: Motion, b: Motion) {
-    let before = population(a.velocity_radius.w) + population(b.velocity_radius.w);
-    let third = resolve_pair(first, second, a, b);
-    var after = population(bodies[first].velocity_radius.w) + population(bodies[second].velocity_radius.w);
-    if third != NO_CONTACT { after += population(bodies[third].velocity_radius.w); }
-    // Unsigned subtraction and atomic addition wrap, so this also applies losses.
-    let change = after - before;
+fn change_population(change: vec4<u32>) {
     if change.x != 0u { atomicAdd(&counters.stars, change.x); }
     if change.y != 0u { atomicAdd(&counters.black_holes, change.y); }
+    if change.z != 0u { atomicAdd(&counters.neutron_stars, change.z); }
+    if change.w != 0u { atomicAdd(&counters.gas_clouds, change.w); }
+}
+
+fn count_result(first: u32, second: u32, third: u32, before: vec4<u32>) {
+    var after = population(bodies[first]) + population(bodies[second]);
+    if third != NO_CONTACT { after += population(bodies[third]); }
+    change_population(after - before);
     atomicAdd(&counters.resolved, 1u);
 }
 
@@ -330,6 +393,26 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
     let radii = abs(vec2(a.velocity_radius.w, b.velocity_radius.w));
     let radii_sum = radii.x + radii.y;
     let masses = vec2(a.start_mass.w, b.start_mass.w);
+    if distance < 1.20 * radii_sum && bodies[first].kind == BURNING && bodies[second].kind == BURNING {
+        let speed_sq = dot(relative, relative);
+        let escape_sq = 2.0 * (masses.x + masses.y) / distance;
+        let impact = impact_at(first, second, a, b, time);
+        let before = vec4(2u, 0u, 0u, 0u);
+        if speed_sq < 0.35 * escape_sq {
+            let merged = coalesce(first, second, impact);
+            count_result(first, second, merged, before);
+            flash(impact.center);
+            return;
+        }
+        if speed_sq > escape_sq && third_star_roll(first, second) < THIRD_STAR_CHANCE {
+            let third = strip_stars(first, second, impact);
+            if third != NO_CONTACT {
+                count_result(first, second, third, before);
+                flash(impact.center);
+                return;
+            }
+        }
+    }
     let spins = PairSpin(bodies[first].spin.xyz, bodies[second].spin.xyz,
         vec2(moment_of_inertia(masses.x, radii.x), moment_of_inertia(masses.y, radii.y)));
 
@@ -343,8 +426,8 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
     let coupling = FLYBY_STRENGTH * falloff * falloff / inverse_effective_mass;
     let impulse = -coupling * surface_slip(spins, arms, normal, relative);
     let torque = cross(normal, impulse);
-    bodies[first].spin = vec4(spins.first - arms.x * torque, 0.0);
-    bodies[second].spin = vec4(spins.second - arms.y * torque, 0.0);
+    bodies[first].spin = spins.first - arms.x * torque;
+    bodies[second].spin = spins.second - arms.y * torque;
     drift_body(first, a, a.velocity_radius.xyz - impulse * inverse_masses.x, time);
     drift_body(second, b, b.velocity_radius.xyz + impulse * inverse_masses.y, time);
 }
@@ -356,8 +439,8 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
     let path = paths[index];
     if path.start_mass.w <= 0.0 {
         if path.start_mass.w < 0.0 {
+            change_population(vec4(0u) - population(bodies[index]));
             clear_body(index);
-            atomicSub(&counters.stars, 1u);
         }
         return;
     }
@@ -373,14 +456,17 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (choice & FLYBY_BIT) != 0u {
                     resolve_flyby(index, other, path, paths[other]);
                 } else {
-                    resolve_and_count(index, other, path, paths[other]);
+                    let before = population(bodies[index]) + population(bodies[other]);
+                    let impact = impact_at(index, other, path, paths[other], candidate_time(path, paths[other]) * p.dt);
+                    let third = resolve_pair(index, other, impact);
+                    count_result(index, other, third, before);
                 }
             }
             return;
         }
     }
     drift_body(index, path, path.velocity_radius.xyz, 0.0);
-    if path.velocity_radius.w < 0.0 {
+    if path.velocity_radius.w < 0.0 && bodies[index].kind == BLACK_HOLE {
         emit_jets(index);
     }
 }

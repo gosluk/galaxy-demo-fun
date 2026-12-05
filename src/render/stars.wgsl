@@ -30,6 +30,7 @@ const SKY = 1u;
 const SPARK = 2u;
 const IMPACT = 3u;
 const HOLE = 4u;
+const GAS = 5u;
 
 fn hidden() -> VertexOut {
     return VertexOut(vec4(2.0, 2.0, 0.0, 1.0), vec2(0.0), vec3(0.0), STAR, 0.0);
@@ -53,6 +54,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     var size: f32;
     var kind = STAR;
     var life = 0.0;
+    var world_radius = 0.0;
     if instance >= first_light {
         let index = instance - first_light;
         let light = lights[index];
@@ -80,10 +82,20 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         let radius = body.velocity_radius.w * p.inverse_reference_radius;
         if body.position_mass.w <= 0.0 || radius == 0.0 { return hidden(); }
         scene = body.position_mass.xyz + body.velocity_radius.xyz * p.prediction - p.camera.xyz;
-        if radius < 0.0 {
+        world_radius = abs(body.velocity_radius.w);
+        if body.kind == NEUTRON {
+            color = vec3(0.04, 0.30, 1.0);
+            world_radius = body.base_radius;
+            size = 1.4;
+        } else if radius < 0.0 {
             kind = HOLE;
             color = vec3(0.48, 0.10, 1.0);
-            size = 7.0 + 2.0 * min(sqrt(-radius), 3.0);
+            world_radius = body.base_radius;
+            size = 5.5;
+        } else if body.kind == HYDROGEN_CLOUD {
+            kind = GAS;
+            color = vec3(0.21, 0.046, 0.032);
+            size = 0.85;
         } else {
             // The largest seeded stars approach white. Use the current radius
             // so a merge or mass exchange also changes color.
@@ -92,14 +104,8 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
             let tint = mix(vec3(1.0), style.xyz, 0.48 * heat * (1.0 - heat));
             let luminosity = mix(0.075, 1.25, heat * heat * sqrt(heat)) * (0.34 + 1.55 * style.w);
             color = stellar_color(heat) * tint * luminosity;
-            size = mix(1.30, 2.40, heat) * clamp(radius / 0.57, 0.75, 1.0);
-            // Bright jet profiles give tiny ejecta elevated brightness.
-            // Widen their glow independently of the physical radius.
-            if style.w > 4.0 && radius < 0.57 {
-                let glow = smoothstep(4.0, 10.0, style.w) * (1.0 - smoothstep(0.32, 0.57, radius));
-                color *= 1.0 + 1.5 * glow;
-                size = mix(size, 2.45, glow);
-            }
+            size = clamp(0.65 + 0.40 * sqrt(radius), 0.75, 2.8);
+            if style.w > 4.0 { size = max(size, 1.35); }
         }
     }
 
@@ -114,7 +120,8 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     let corner = 2.0 * vec2(f32(vertex & 1u), f32(vertex >> 1u)) - vec2(1.0);
     let projected = camera_xy * p.clip_per_unit;
     let scale = select(max(0.70, p.sprite_scale), 1.0, background);
-    let extent = 2.0 * size * scale / p.viewport;
+    let projected_radius = world_radius * (0.5 * p.viewport.y * p.clip_per_unit.y) / camera_z;
+    let extent = 2.0 * max(size * scale, projected_radius) / p.viewport;
     if any(abs(projected) > (vec2(1.0) + extent) * camera_z) {
         return hidden();
     }
@@ -147,16 +154,15 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
             radiance = impact_light(in.uv, sqrt(radius_squared), in.life, in.color);
         }
         case HOLE: {
-            let distance_to_ring = sqrt(radius_squared) - 0.48;
-            let rim = exp2(-170.0 * distance_to_ring * distance_to_ring);
-            let halo = exp2(-22.0 * distance_to_ring * distance_to_ring);
-            let crescent = 0.90 + dot(in.uv, vec2(0.38, -0.42));
-            radiance = in.color * (2.1 * rim * crescent + 0.23 * halo);
+            let r = sqrt(radius_squared);
+            let rim = 1.0 - smoothstep(0.07, 0.20, abs(r - 0.70));
+            radiance = in.color * (1.6 * rim);
         }
-        case STAR: {
-            let core = exp2(-7.5 * radius_squared);
-            let halo = exp2(-2.7 * radius_squared);
-            radiance = in.color * (0.85 * core + 0.15 * halo);
+        case STAR, GAS: {
+            // Limit antialiasing to the silhouette of the photosphere.
+            let r = sqrt(radius_squared);
+            let aa = clamp(fwidth(r), 0.015, 0.4);
+            return vec4(in.color * (1.0 - smoothstep(1.0 - aa, 1.0, r)), 1.0);
         }
         default: {
             radiance = in.color * exp2(-4.0 * radius_squared);

@@ -31,8 +31,8 @@ fn star_hole(options: &[String]) -> Result<InitialScene, String> {
     let mut scene = jet_scene(0xf5d3_f282);
     let hole = spinning_hole(&scene, hole_orbit, hole_mass, [0.16, 0.97, 0.14]);
     let mut star = Body::new(star_orbit.position, star_orbit.velocity, star_mass);
-    let radius = scene.star_radius(star_mass);
-    star.velocity_radius[3] = radius;
+    scene.ignite(&mut star, crate::simulation::INITIAL_HYDROGEN);
+    let radius = star.velocity_radius[3];
     star.appearance = [1.0, 0.98, 0.92, 4.0];
     star.spin[2] = 0.25 * (0.4 * star_mass * radius) * (star_mass / radius).sqrt();
     scene.bodies.extend([hole, star]);
