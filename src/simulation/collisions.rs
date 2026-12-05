@@ -145,6 +145,7 @@ pub(super) struct Collisions {
     bucket_groups: u32,
     find: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
+    fragment: wgpu::ComputePipeline,
     burn: wgpu::ComputePipeline,
     explode: wgpu::ComputePipeline,
     sparks: wgpu::ComputePipeline,
@@ -188,7 +189,7 @@ impl Collisions {
             label: Some("Collision counters and live populations"),
             contents: bytemuck::cast_slice(&[
                 0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved,
-                initial_stats.neutron_stars, initial_stats.gas_clouds, 0, 0, 0, 0, 0, 0,
+                initial_stats.neutron_stars, initial_stats.gas_clouds, 0, 0, 0, 0, 0, 0, 0,
             ]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
@@ -221,7 +222,7 @@ impl Collisions {
         let module = body_shader(
             device, "Stellar collisions and jets", &[
                 super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("collisions.wgsl"),
-                include_str!("stellar_fragments.wgsl"),
+                include_str!("stellar_fragments.wgsl"), include_str!("stellar_impact_burst.wgsl"),
                 include_str!("collision_grid.wgsl"), include_str!("jets.wgsl"),
                 include_str!("stellar.wgsl"), include_str!("black_hole_burst.wgsl"),
             ],
@@ -238,6 +239,7 @@ impl Collisions {
             bucket_groups: bucket_count.div_ceil(WORKGROUP),
             begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
             resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
+            fragment: pipeline("scatter_stellar_impacts"),
             burn: pipeline("burn_fuel"), explode: pipeline("explode_stars"),
         }
     }
@@ -268,6 +270,8 @@ impl Collisions {
         pass.dispatch_workgroups(self.light_count.div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.resolve);
         pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.fragment);
+        pass.dispatch_workgroups(self.body_groups.min(128), 1, 1);
         pass.set_pipeline(&self.burn);
         pass.dispatch_workgroups(self.body_groups, 1, 1);
         pass.set_pipeline(&self.explode);

@@ -53,6 +53,7 @@ fn begin_step() {
     atomicStore(&counters.shockwaves_this_step, 0u);
     atomicStore(&counters.colliders, 0u);
     atomicStore(&counters.exhausted, 0u);
+    atomicStore(&counters.stellar_impacts, 0u);
     atomicStore(&counters.bursting_holes, 0u);
     counters.step_index += 1u;
 }

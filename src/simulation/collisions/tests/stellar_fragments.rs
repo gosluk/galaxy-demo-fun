@@ -77,3 +77,60 @@ fn massive_stellar_collision_scatters_in_three_dimensions_and_stays_dispersed() 
         assert!(radius_sq > 0.02_f32.powi(2), "fragment stayed in the cluster: {body:?}");
     }
 }
+
+#[test]
+fn direct_stellar_hits_over_the_limit_launch_2048_particles_along_the_impact() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let mut pair = heavy_pair(rules, 0.);
+    // The existing helper's combined mass is exactly the limit.
+    let mut input = pair.to_vec();
+    input.resize(2048, Body::zeroed());
+    let (regular, _) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &regular, 12, rules.reference_mass);
+
+    pair[0].position_mass[3] = 13. * rules.reference_mass;
+    rules.ignite(&mut pair[0], 0.48);
+    // Make the center-to-center normal oblique to the relative velocity.
+    pair[0].position_mass[1] = -0.00025;
+    pair[1].position_mass[1] = 0.00025;
+    pair[0].velocity_radius[0] = 0.04;
+    pair[1].velocity_radius[0] = -0.04;
+    input[..2].copy_from_slice(&pair);
+    let (burst, lights) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &burst, 2048, rules.reference_mass);
+    assert_eq!(lights.iter().filter(|light| light[3] > 0.).count(), 1);
+    let fraction = 8. / 21.;
+    let drift = pair[0].velocity_radius[0] * (1. - fraction) + pair[1].velocity_radius[0] * fraction;
+    let hydrogen = pair[0].hydrogen * (1. - fraction) + pair[1].hydrogen * fraction;
+    let mut left = 0;
+    let mut right = 0;
+    for body in &burst {
+        assert_eq!(body.kind, BURNING);
+        assert!(body.activity <= -1.);
+        assert!((body.hydrogen - hydrogen).abs() < 1e-6);
+        let axial = body.velocity_radius[0] - drift;
+        let lateral = (body.velocity_radius[1] - 0.003).hypot(body.velocity_radius[2]);
+        assert!(lateral < 0.70 * axial.abs(), "particle escaped the impact cone: {body:?}");
+        left += usize::from(axial < 0.);
+        right += usize::from(axial > 0.);
+    }
+    assert_eq!((left, right), (1024, 1024));
+}
+
+#[test]
+fn over_limit_bursts_use_available_slots_and_leave_near_captures_alone() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let primary = star(rules, 0., 0., 0., 20.);
+    let mut tiny = star(rules, 0., 0., 0., 0.04);
+    tiny.position_mass[0] = 1.8 * (primary.velocity_radius[3] + tiny.velocity_radius[3]);
+    let mut input = vec![primary, tiny, Body::zeroed(), Body::zeroed(), Body::zeroed()];
+    let (capture, _) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &capture, 2, rules.reference_mass);
+
+    input[1].position_mass[0] *= 0.4;
+    let (burst, _) = step(&device, &queue, &input, rules, 1);
+    assert_conserved(&input, &burst, 5, rules.reference_mass);
+    assert!(burst.iter().all(|b| b.kind == BURNING && b.position_mass[3] < rules.stellar_mass_limit));
+}

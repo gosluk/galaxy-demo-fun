@@ -36,6 +36,7 @@ struct Counters {
     burst_reserve: u32,
     shockwave_cursor: atomic<u32>,
     shockwaves_this_step: atomic<u32>,
+    stellar_impacts: atomic<u32>,
 }
 
 struct Impact {
@@ -56,7 +57,8 @@ struct Impact {
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read> paths: array<Motion>;
 @group(0) @binding(5) var<storage, read_write> choices: array<atomic<u32>>;
-struct SlotLists { vacant: u32, exhausted: u32 }
+// Direct impacts use the queue before burn_fuel reuses it for lifecycle events.
+struct SlotLists { vacant: u32, queued: u32 }
 @group(0) @binding(6) var<storage, read_write> slots: array<SlotLists>;
 @group(0) @binding(7) var<storage, read_write> counters: Counters;
 @group(0) @binding(8) var<storage, read_write> lights: array<vec4<f32>>;
@@ -455,6 +457,11 @@ fn resolve_pair(first: u32, second: u32, impact: Impact, captured: bool) -> u32 
             return coalesce(first, second, impact);
         }
         return disrupt_star_and_neutron(first, second, impact, speed_squared / escape_squared, sqrt(escape_squared));
+    }
+    if !captured && impact.masses.x + impact.masses.y > p.stellar_mass_limit {
+        // Keep both parents intact until the parallel burst pass reads them.
+        slots[atomicAdd(&counters.stellar_impacts, 1u)].queued = first;
+        return NO_CONTACT;
     }
     return resolve_stars(first, second, impact, sqrt(escape_squared), captured || speed_squared <= escape_squared);
 }

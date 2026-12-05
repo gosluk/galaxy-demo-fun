@@ -86,7 +86,7 @@ fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
         } else if bodies[i].burst_pending == BURST_READY || bodies[i].base_radius == hole_burst_radius() {
             bodies[i].burst_pending = BURST_READY;
             let e = atomicAdd(&counters.bursting_holes, 1u);
-            slots[p.capacity - 1u - e].exhausted = i;
+            slots[p.capacity - 1u - e].queued = i;
         }
         return;
     }
@@ -120,7 +120,7 @@ fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
         bodies[i].velocity_radius.w = expanded_radius(bodies[i].base_radius, fuel);
     }
     if fuel == 0.0 && atomicLoad(&counters.allocated) < atomicLoad(&counters.free_count) {
-        slots[atomicAdd(&counters.exhausted, 1u)].exhausted = i;
+        slots[atomicAdd(&counters.exhausted, 1u)].queued = i;
     }
 }
 
@@ -166,7 +166,7 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
     }
     let budget = workgroupUniformLoad(&burst_budget);
     for (var e = group.x; e < budget.w; e += groups.x) {
-        let parent = slots[p.capacity - 1u - e].exhausted;
+        let parent = slots[p.capacity - 1u - e].queued;
         burst_hole(parent, budget.x + e * EXTRA_BURST_SLOTS, lane);
     }
     let used = budget.x + budget.w * EXTRA_BURST_SLOTS;
@@ -178,7 +178,7 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
         let extra = available % events;
         let count = min(PARCELS_PER_BURST, share + u32(e < extra));
         let offset = used + e * min(share, PARCELS_PER_BURST) + select(min(e, extra), 0u, share >= PARCELS_PER_BURST);
-        let parent = slots[e].exhausted;
+        let parent = slots[e].queued;
         if lane == 0u { progenitor = bodies[parent]; }
         workgroupBarrier();
         let star = progenitor;

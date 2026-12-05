@@ -69,7 +69,7 @@ A fully resolved explosion releases 2,048 gravitating gas parcels. Simultaneous 
 
 | Encounter | Outcome |
 | --- | --- |
-| Two ordinary stars | A direct high-speed hit or an encounter of at least four combined reference masses breaks the pair into smaller stars when each partner has at least 0.20 reference masses. Gentle light encounters can merge, and a pass within 1.2 combined radii can lead to tidal capture or stripping. Grazing hits can exchange mass and spin. |
+| Two ordinary stars | Direct hits above the combined mass limit of 20 reference masses launch up to 2,048 particles. For other encounters, a direct high-speed hit or an encounter of at least four combined reference masses breaks the pair into smaller stars when each partner has at least 0.20 reference masses. Gentle light encounters can merge, and a pass within 1.2 combined radii can lead to tidal capture or stripping. Grazing hits can exchange mass and spin. |
 | A neutron star and a burning star | At or above 2.4 combined reference masses, a contact at or below their mutual escape speed merges into a black hole. Other direct impacts can strip a piece off the ordinary star. A star over 1.5 times the neutron star's mass can split the neutron star in two if the impact speed exceeds twice the mutual escape speed. The fragments retain their parent's composition or compact identity. If a disruption has no spare slot, the pair rebounds. |
 | Two neutron stars | They merge into one neutron star below 2.4 reference masses, or one black hole at or above that mass. |
 | Gas and a star or neutron star | Gas can accrete up to the ordinary star's size limit or below the neutron star's collapse threshold. Above those limits the bodies separate and retain their mass. |
@@ -78,6 +78,8 @@ A fully resolved explosion releases 2,048 gravitating gas parcels. Simultaneous 
 Nearby bodies can absorb a slow incoming or comoving particle from up to 2.4 combined interaction radii if it is at most 20% of the absorber's mass and roughly 0.13 reference masses or less. This models accretion of small ejecta and gas. Mergers carry the incoming orbital angular momentum into the survivor's spin.
 
 Stellar breakups flash yellow and launch up to 12 stars in different directions. The fragments conserve the pair's mass, mix its fuel, and share its angular momentum between orbital motion and varied spins. A minimum outward kick models energy released in the breakup and helps disperse slow, crowded encounters. When body slots run out, the two original slots still produce separating stars.
+
+An over-limit stellar impact sends fragments into two opposing cones aligned with the stars’ relative velocity. For a stationary overlap, the line between their centers sets the axis. When GPU body slots are scarce, fewer fragments carry the same mass, fuel and momentum.
 
 Spinning black holes emit small, already-bound hydrogen stars in two 20° cones around the spin axis. Each successful draw produces one star of fixed target mass for the jet profile. The hole supplies the mass and spin and recoils. Larger holes emit more often. The binary and active-galaxy scenarios retain their prominent plumes.
 
