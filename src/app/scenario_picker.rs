@@ -1,4 +1,6 @@
+use super::launch::valid_star_lifetime;
 use crate::scenario::{Scenario, AVAILABLE, DEFAULT};
+use crate::simulation::DEFAULT_STAR_LIFETIME;
 use ab_glyph::{point, Font, FontRef, ScaleFont};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
@@ -12,8 +14,12 @@ const BUTTON_WIDTH: usize = 80;
 const BUTTON_HEIGHT: usize = 32;
 const LIST_BOTTOM: usize = PADDING + AVAILABLE.len() * ROW_HEIGHT;
 const CONTROLS_BOTTOM: usize = PADDING + 29 + CONTROLS.len() * CONTROL_ROW_HEIGHT;
-const BUTTON_TOP: usize = if LIST_BOTTOM > CONTROLS_BOTTOM {
-    LIST_BOTTOM + PADDING
+const LIFETIME_TOP: usize = LIST_BOTTOM + 32;
+const LIFETIME_HEIGHT: usize = 30;
+const FORM_BOTTOM: usize = LIFETIME_TOP + LIFETIME_HEIGHT + 22;
+const MAX_LIFETIME_CHARS: usize = 16;
+const BUTTON_TOP: usize = if FORM_BOTTOM > CONTROLS_BOTTOM {
+    FORM_BOTTOM + PADDING
 } else {
     CONTROLS_BOTTOM + PADDING
 };
@@ -38,7 +44,71 @@ const CONTROLS: &[(&str, &str)] = &[
     ("Esc", "Exit"),
 ];
 
-pub(super) fn choose() -> Result<Option<&'static Scenario>, minifb::Error> {
+#[derive(Clone, PartialEq)]
+struct LifetimeField {
+    text: String,
+    focused: bool,
+    replace: bool,
+}
+
+impl LifetimeField {
+    fn new(multiplier: f32) -> Self {
+        let text = multiplier.to_string();
+        let text = if text.len() <= MAX_LIFETIME_CHARS { text } else { format!("{multiplier:e}") };
+        Self { text, focused: false, replace: false }
+    }
+
+    fn focus(&mut self) {
+        self.focused = true;
+        self.replace = true;
+    }
+
+    fn edit(&mut self, window: &Window) {
+        if (window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl))
+            && window.is_key_pressed(Key::A, KeyRepeat::No)
+        {
+            self.replace = true;
+        }
+        for key in window.get_keys_pressed(KeyRepeat::Yes) {
+            if matches!(key, Key::Backspace | Key::Delete) {
+                if self.replace {
+                    self.text.clear();
+                } else {
+                    self.text.pop();
+                }
+                self.replace = false;
+            } else if let Some(character) = numeric_character(key) {
+                if self.replace {
+                    self.text.clear();
+                    self.replace = false;
+                }
+                if self.text.len() < MAX_LIFETIME_CHARS && (character != '.' || !self.text.contains('.')) {
+                    self.text.push(character);
+                }
+            }
+        }
+    }
+
+    fn seconds(&self) -> Option<f32> {
+        let multiplier = self.text.parse::<f32>().ok()?;
+        let seconds = DEFAULT_STAR_LIFETIME * multiplier;
+        valid_star_lifetime(seconds).then_some(seconds)
+    }
+}
+
+fn numeric_character(key: Key) -> Option<char> {
+    let code = key as u8;
+    for zero in [Key::Key0 as u8, Key::NumPad0 as u8] {
+        if (zero..zero + 10).contains(&code) {
+            return Some(char::from(b'0' + code - zero));
+        }
+    }
+    matches!(key, Key::Period | Key::NumPadDot | Key::Comma).then_some('.')
+}
+
+pub(super) fn choose(
+    star_lifetime: Option<f32>,
+) -> Result<Option<(&'static Scenario, f32)>, minifb::Error> {
     let mut window = Window::new("Choose a scenario", WIDTH, HEIGHT, WindowOptions::default())?;
     window.set_target_fps(60);
 
@@ -46,6 +116,8 @@ pub(super) fn choose() -> Result<Option<&'static Scenario>, minifb::Error> {
     let mut pixels = vec![0; WIDTH * HEIGHT];
     let mut selected = AVAILABLE.iter().position(|scenario| scenario.id == DEFAULT.id)
         .expect("default scenario is in the catalog");
+    let multiplier = star_lifetime.map_or(1.0, |seconds| seconds / DEFAULT_STAR_LIFETIME);
+    let mut lifetime = LifetimeField::new(multiplier);
     let mut drawn = None;
     let mut mouse_was_down = false;
 
@@ -53,15 +125,25 @@ pub(super) fn choose() -> Result<Option<&'static Scenario>, minifb::Error> {
         if window.is_key_pressed(Key::Escape, KeyRepeat::No) {
             break;
         }
-        if window.is_key_pressed(Key::Enter, KeyRepeat::No) {
-            return Ok(Some(AVAILABLE[selected]));
+        if window.is_key_pressed(Key::Tab, KeyRepeat::No) {
+            if lifetime.focused {
+                lifetime.focused = false;
+            } else {
+                lifetime.focus();
+            }
         }
-        if window.is_key_pressed(Key::Up, KeyRepeat::Yes) {
-            selected = selected.saturating_sub(1);
+        if lifetime.focused {
+            lifetime.edit(&window);
+        } else {
+            if window.is_key_pressed(Key::Up, KeyRepeat::Yes) {
+                selected = selected.saturating_sub(1);
+            }
+            if window.is_key_pressed(Key::Down, KeyRepeat::Yes) {
+                selected = (selected + 1).min(AVAILABLE.len() - 1);
+            }
         }
-        if window.is_key_pressed(Key::Down, KeyRepeat::Yes) {
-            selected = (selected + 1).min(AVAILABLE.len() - 1);
-        }
+        let mut confirm = window.is_key_pressed(Key::Enter, KeyRepeat::No)
+            || window.is_key_pressed(Key::NumPadEnter, KeyRepeat::No);
 
         let mouse_down = window.get_mouse_down(MouseButton::Left);
         if mouse_down && !mouse_was_down {
@@ -70,25 +152,36 @@ pub(super) fn choose() -> Result<Option<&'static Scenario>, minifb::Error> {
                     && (PADDING as f32..LIST_BOTTOM as f32).contains(&y)
                 {
                     selected = (y as usize - PADDING) / ROW_HEIGHT;
+                    lifetime.focused = false;
+                } else if (PADDING as f32..(PADDING + LIST_WIDTH) as f32).contains(&x)
+                    && (LIFETIME_TOP as f32..(LIFETIME_TOP + LIFETIME_HEIGHT) as f32).contains(&y)
+                {
+                    lifetime.focus();
                 } else if (BUTTON_LEFT as f32..(BUTTON_LEFT + BUTTON_WIDTH) as f32).contains(&x)
                     && (BUTTON_TOP as f32..(BUTTON_TOP + BUTTON_HEIGHT) as f32).contains(&y)
                 {
-                    return Ok(Some(AVAILABLE[selected]));
+                    confirm = true;
                 }
             }
         }
         mouse_was_down = mouse_down;
 
-        if drawn != Some(selected) {
-            draw(&mut pixels, &font, selected);
-            drawn = Some(selected);
+        if confirm {
+            if let Some(seconds) = lifetime.seconds() {
+                return Ok(Some((AVAILABLE[selected], seconds)));
+            }
+            lifetime.focus();
+        }
+        if drawn.as_ref().is_none_or(|(index, field)| *index != selected || *field != lifetime) {
+            draw(&mut pixels, &font, selected, &lifetime);
+            drawn = Some((selected, lifetime.clone()));
         }
         window.update_with_buffer(&pixels, WIDTH, HEIGHT)?;
     }
     Ok(None)
 }
 
-fn draw(pixels: &mut [u32], font: &FontRef<'_>, selected: usize) {
+fn draw(pixels: &mut [u32], font: &FontRef<'_>, selected: usize, lifetime: &LifetimeField) {
     pixels.fill(0x171c26);
     for (index, scenario) in AVAILABLE.iter().enumerate() {
         let top = PADDING + index * ROW_HEIGHT;
@@ -103,8 +196,19 @@ fn draw(pixels: &mut [u32], font: &FontRef<'_>, selected: usize) {
         draw_text(pixels, font, CONTROLS_LEFT + 128, baseline, action);
     }
 
-    draw_text(pixels, font, PADDING, BUTTON_TOP + 21, "Up / Down to select    Enter to open");
-    fill_rect(pixels, BUTTON_LEFT, BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT, 0x315886);
+    let valid = lifetime.seconds().is_some();
+    let border = if !valid { 0x974854 } else if lifetime.focused { 0x648fcb } else { 0x3c4659 };
+    let field_color = if lifetime.focused && lifetime.replace { 0x294a75 } else { 0x222936 };
+    draw_text(pixels, font, PADDING, LIFETIME_TOP - 8, "Star lifetime multiplier");
+    fill_rect(pixels, PADDING, LIFETIME_TOP, LIST_WIDTH, LIFETIME_HEIGHT, border);
+    fill_rect(pixels, PADDING + 1, LIFETIME_TOP + 1, LIST_WIDTH - 2, LIFETIME_HEIGHT - 2, field_color);
+    draw_text(pixels, font, PADDING + 10, LIFETIME_TOP + 20, &lifetime.text);
+    let hint = if valid { "Mass still sets the burn rate" } else { "Enter a positive multiplier" };
+    draw_text(pixels, font, PADDING, FORM_BOTTOM - 4, hint);
+
+    draw_text(pixels, font, PADDING, BUTTON_TOP + 21, "Up / Down to select    Tab to edit    Enter to open");
+    let button_color = if valid { 0x315886 } else { 0x3c4659 };
+    fill_rect(pixels, BUTTON_LEFT, BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT, button_color);
     draw_text(pixels, font, BUTTON_LEFT + 30, BUTTON_TOP + 21, "OK");
 }
 
@@ -143,5 +247,20 @@ fn draw_text(pixels: &mut [u32], font: &FontRef<'_>, x: usize, baseline: usize, 
         }
         pen += font.h_advance(id);
         previous = Some(id);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifetime_multiplier_scales_the_reference_lifetime() {
+        assert_eq!(LifetimeField::new(1.0).seconds(), Some(DEFAULT_STAR_LIFETIME));
+        assert_eq!(LifetimeField::new(0.5).seconds(), Some(DEFAULT_STAR_LIFETIME / 2.0));
+        assert_eq!(LifetimeField::new(2.5).seconds(), Some(7200.0));
+        assert_eq!(LifetimeField::new(0.0).seconds(), None);
+        assert_eq!(LifetimeField::new(f32::MAX).seconds(), None);
     }
 }

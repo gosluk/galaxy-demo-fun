@@ -50,6 +50,7 @@ fn begin_step() {
     atomicStore(&counters.free_count, 0u);
     atomicStore(&counters.allocated, 0u);
     atomicStore(&counters.flash_count, 0u);
+    atomicStore(&counters.shockwaves_this_step, 0u);
     atomicStore(&counters.colliders, 0u);
     atomicStore(&counters.exhausted, 0u);
     atomicStore(&counters.bursting_holes, 0u);

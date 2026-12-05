@@ -273,10 +273,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
         Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength } => {
-            let scenario = match scenario {
-                Some(scenario) => scenario,
-                None => match scenario_picker::choose()? {
-                    Some(scenario) => scenario,
+            let (scenario, star_lifetime) = match scenario {
+                Some(scenario) => (scenario, star_lifetime),
+                None => match scenario_picker::choose(star_lifetime)? {
+                    Some((scenario, seconds)) => (scenario, Some(seconds)),
                     None => return Ok(()),
                 },
             };

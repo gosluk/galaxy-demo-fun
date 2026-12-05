@@ -211,7 +211,7 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
             if mat.kind == NEUTRON { atomicAdd(&counters.neutron_stars, 1u); }
             else { atomicAdd(&counters.black_holes, 1u); }
             atomicAdd(&counters.gas_clouds, count);
-            flash(center);
+            supernova_flash(center);
         }
         for (var i = lane; i < count; i += 128u) {
             let ray = ejecta_ray(i, count, seed);

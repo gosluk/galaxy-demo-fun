@@ -99,11 +99,13 @@ fn parse_retention_radius(value: &str) -> Result<StarRetention, String> {
     .ok_or_else(|| "--retention-radius must be a positive distance in simulation units, or off".into())
 }
 
+pub(super) fn valid_star_lifetime(seconds: f32) -> bool {
+    seconds > 0.0 && seconds <= MAX_STAR_LIFETIME && (100.0 / seconds).is_finite()
+}
+
 fn parse_star_lifetime(value: &str) -> Result<f32, String> {
-    value.parse::<f32>().ok().filter(|&seconds| {
-        seconds > 0.0 && seconds <= MAX_STAR_LIFETIME && (100.0 / seconds).is_finite()
-    })
-    .ok_or_else(|| "--star-lifetime requires a positive number of simulated seconds within the supported numeric range".into())
+    value.parse::<f32>().ok().filter(|&seconds| valid_star_lifetime(seconds))
+        .ok_or_else(|| "--star-lifetime requires a positive number of simulated seconds within the supported numeric range".into())
 }
 
 pub(super) fn print_help() {

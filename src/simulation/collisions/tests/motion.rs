@@ -74,6 +74,9 @@ fn massive_supernova_leaves_a_spinning_black_hole_on_the_parent_trajectory() {
     let center = std::array::from_fn::<_, 3, _>(|axis| {
         parent.position_mass[axis] + parent.velocity_radius[axis] / 30.
     });
+    let mut shockwaves = flashes.iter().filter(|light| light[3] < 0.);
+    assert_eq!(shockwaves.next(), Some(&[center[0], center[1], center[2], -1.0]));
+    assert!(shockwaves.next().is_none());
     let hole = out[0];
     assert_eq!(hole.kind, BLACK_HOLE);
     assert_eq!(hole.position_mass[..3], center);

@@ -9,8 +9,8 @@ pub(super) static SCENARIO: Scenario = Scenario {
     initialize,
 };
 
-const KNOTS: usize = 16;
-const PARCELS_PER_KNOT: usize = 14_000;
+const KNOTS: usize = 32;
+const PARCELS_PER_KNOT: usize = 24_000;
 const DIFFUSE_PARCELS: usize = 76_000;
 const PARCEL_COUNT: usize = KNOTS * PARCELS_PER_KNOT + DIFFUSE_PARCELS;
 const MEAN_PARCEL_MASS_RATIO: f32 = 0.02;

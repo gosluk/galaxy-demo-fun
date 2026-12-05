@@ -118,7 +118,7 @@ impl Renderer {
             wgpu::BindGroupEntry { binding: 3, resource: lights.as_entire_binding() },
         ] });
         let hud = Hud::new(&device);
-        let shader = body_shader(&device, "Stars", &[CAMERA_SHADER, include_str!("stars.wgsl")]);
+        let shader = body_shader(&device, "Stars", &[CAMERA_SHADER, include_str!("stars.wgsl"), include_str!("shockwave.wgsl")]);
         let additive = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,

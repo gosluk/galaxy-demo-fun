@@ -16,6 +16,7 @@ const SPARK = 2u;
 const IMPACT = 3u;
 const HOLE = 4u;
 const GAS = 5u;
+const SHOCKWAVE = 6u;
 
 fn hidden() -> VertexOut {
     return VertexOut(vec4(2.0, 2.0, 0.0, 1.0), vec2(0.0), vec3(0.0), STAR, 0.0);
@@ -43,7 +44,8 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     if instance >= first_light {
         let index = instance - first_light;
         let light = lights[index];
-        if light.w <= 0.0 { return hidden(); }
+        if light.w == 0.0 { return hidden(); }
+        if light.w < 0.0 { return shockwave_vertex(vertex, light); }
         scene = light.xyz - p.camera.xyz;
         life = light.w;
         if index < p.probe_count {
@@ -131,6 +133,11 @@ fn impact_light(uv: vec2<f32>, radius: f32, life: f32, yellow: vec3<f32>) -> vec
 
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
+    if in.kind == SHOCKWAVE {
+        // In this path uv is the view ray on the projection plane and color
+        // carries the view-space center instead of a sprite tint.
+        return vec4(shockwave_radiance(in.uv, in.color, in.life), 1.0);
+    }
     let radius_squared = dot(in.uv, in.uv);
     let edge = 1.0 - smoothstep(0.55, 1.0, radius_squared);
     var radiance: vec3<f32>;

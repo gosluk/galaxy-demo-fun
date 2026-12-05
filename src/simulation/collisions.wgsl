@@ -34,6 +34,8 @@ struct Counters {
     exhausted: atomic<u32>,
     bursting_holes: atomic<u32>,
     burst_reserve: u32,
+    shockwave_cursor: atomic<u32>,
+    shockwaves_this_step: atomic<u32>,
 }
 
 struct Impact {
@@ -71,6 +73,8 @@ const FLYBY_STRENGTH = 0.12;
 const NEAR_RADIUS = 0.0065;
 const SPARK_TIME = 0.085;
 const IMPACT_TIME = 0.22;
+const SHOCKWAVE_TIME = 1.4;
+const SHOCKWAVES_PER_STEP = 4u;
 const THIRD_STAR_CHANCE = 0.25;
 
 // Solve for the first intersection of the two swept spheres, in [0, 1].
@@ -143,6 +147,18 @@ fn flash(position: vec3<f32>) {
         let offset = p.probe_count + page * p.flashes_per_step;
         lights[offset + slot] = vec4(position, 1.0);
     }
+}
+
+fn supernova_flash(position: vec3<f32>) {
+    flash(position);
+    let first_wave = p.probe_count + p.flash_pages * p.flashes_per_step;
+    let capacity = arrayLength(&lights) - first_wave;
+    let ordinal = atomicAdd(&counters.shockwaves_this_step, 1u);
+    // Cap writes below ring capacity, so simultaneous explosions never write
+    // the same slot. The oldest visual effect is replaced when the ring wraps.
+    if ordinal >= min(SHOCKWAVES_PER_STEP, capacity) { return; }
+    let slot = atomicAdd(&counters.shockwave_cursor, 1u) % capacity;
+    lights[first_wave + slot] = vec4(position, -1.0);
 }
 
 fn contact_normal(delta: vec3<f32>, relative: vec3<f32>) -> vec3<f32> {
@@ -625,6 +641,10 @@ fn update_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
     if index >= arrayLength(&lights) { return; }
     let light = lights[index];
+    if light.w < 0.0 {
+        lights[index].w = min(0.0, light.w + p.dt / SHOCKWAVE_TIME);
+        return;
+    }
     let probe_slot = index < p.probe_count;
     let duration = select(IMPACT_TIME, SPARK_TIME, probe_slot);
     let life = max(0.0, light.w - p.dt / duration);
