@@ -9,12 +9,13 @@ use winit::{
     dpi::PhysicalSize,
     event::{ElementState, Event, MouseButton, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget},
-    keyboard::{Key, KeyCode, PhysicalKey},
+    keyboard::{Key, KeyCode, ModifiersState, PhysicalKey},
     window::{Window, WindowBuilder},
 };
 
 const MAX_TIME_MULTIPLIER: f32 = (1_u32 << 16) as f32;
 const REDRAW_GRACE: Duration = Duration::from_millis(4);
+const WARP_TITLE_INTERVAL: u32 = 10;
 const WINDOW_TITLE: &str = "GALAXY // GPU — drag to look, ESC to exit";
 
 struct App {
@@ -26,6 +27,9 @@ struct App {
     last_tick: Instant,
     time_multiplier: f32,
     paused: bool,
+    modifiers: ModifiersState,
+    warp_steps: u32,
+    warp_title_steps: u32,
     playback: Playback,
     pacing: FramePacing,
     gpu_pacing: GpuPacing,
@@ -47,6 +51,7 @@ impl App {
         Ok(Self {
             window, renderer, camera: Camera::new(camera_distance), started: now, last_frame: now, last_tick: now,
             time_multiplier: 1.0, paused: false, playback: Playback::default(),
+            modifiers: ModifiersState::empty(), warp_steps: 0, warp_title_steps: 0,
             pacing: FramePacing::new(Duration::from_secs_f64(refresh_hz.recip())),
             gpu_pacing: GpuPacing::Submitted(now),
             redraw_requested: None, drawable: true, occluded: false,
@@ -73,14 +78,18 @@ impl App {
                 return;
             }
         }
+        if event.physical_key == PhysicalKey::Code(KeyCode::Space) {
+            self.accrue_playback(Instant::now());
+            let steps = if self.modifiers.shift_key() { 1000 } else { 100 };
+            self.warp_steps = self.warp_steps.saturating_add(steps);
+            self.redraw_requested = None;
+            self.update_window_title();
+            return;
+        }
         if event.physical_key == PhysicalKey::Code(KeyCode::KeyP) {
             self.accrue_playback(Instant::now());
             self.paused = !self.paused;
-            self.window.set_title(if self.paused {
-                "GALAXY // GPU — paused (P to resume)"
-            } else {
-                WINDOW_TITLE
-            });
+            self.update_window_title();
             self.pacing.redraw();
             return;
         }
@@ -108,6 +117,7 @@ impl App {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => target.exit(),
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::MouseWheel { delta, .. } => self.camera.scroll(delta),
             WindowEvent::Resized(size) => {
                 self.drawable = size.width != 0 && size.height != 0;
@@ -124,14 +134,33 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => self.camera.move_pointer(position),
             WindowEvent::Focused(false) => {
                 self.camera.clear_held_input();
+                self.modifiers = ModifiersState::empty();
             },
             WindowEvent::RedrawRequested => self.draw(target),
             _ => {}
         }
     }
 
+    fn update_window_title(&mut self) {
+        self.warp_title_steps = self.warp_steps;
+        if self.warp_steps > 0 {
+            let pause = if self.paused { " (paused)" } else { "" };
+            self.window.set_title(&format!(
+                "GALAXY // GPU — Time warp · {} steps left{pause}",
+                self.warp_steps,
+            ));
+        } else {
+            self.window.set_title(if self.paused {
+                "GALAXY // GPU — paused (P to resume)"
+            } else {
+                WINDOW_TITLE
+            });
+        }
+    }
+
     fn accrue_playback(&mut self, now: Instant) {
-        let limited = !self.paused && self.playback.accrue(now - self.last_tick, self.time_multiplier);
+        let limited = self.warp_steps == 0 && !self.paused
+            && self.playback.accrue(now - self.last_tick, self.time_multiplier);
         self.last_tick = now;
         self.renderer.update_limit((now - self.started).as_secs_f32(), limited);
     }
@@ -148,7 +177,14 @@ impl App {
             return;
         }
 
-        let can_draw = self.drawable && !self.occluded;
+        if self.warp_steps == 0 && self.warp_title_steps > 0
+            || self.warp_title_steps.saturating_sub(self.warp_steps) >= WARP_TITLE_INTERVAL
+        {
+            self.update_window_title();
+        }
+
+        let warping = self.warp_steps > 0;
+        let can_draw = !warping && self.drawable && !self.occluded;
         let step_ready = !self.paused && self.playback.step_ready();
         if can_draw && self.pacing.draw_due(now, self.frame_multiplier(), step_ready) {
             let requested = *self.redraw_requested.get_or_insert_with(|| {
@@ -163,10 +199,17 @@ impl App {
             }
         }
 
-        if step_ready {
+        if warping || step_ready {
             self.renderer.step((now - self.started).as_secs_f32(), self.camera.tracking_mass());
-            self.playback.take_step();
-            self.pacing.stepped();
+            if warping {
+                self.warp_steps -= 1;
+                if self.warp_steps == 0 {
+                    self.pacing.redraw();
+                }
+            } else {
+                self.playback.take_step();
+                self.pacing.stepped();
+            }
             let wake = self.gpu_pacing.submitted(Instant::now());
             target.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
@@ -185,7 +228,7 @@ impl App {
     fn draw(&mut self, target: &EventLoopWindowTarget<()>) {
         self.redraw_requested = None;
         let now = Instant::now();
-        if !self.drawable || self.occluded
+        if self.warp_steps > 0 || !self.drawable || self.occluded
             || !self.pacing.draw_due(now, self.frame_multiplier(), !self.paused && self.playback.step_ready())
             || self.gpu_pacing.wait_until(now, self.renderer.gpu_idle()).is_some()
         {

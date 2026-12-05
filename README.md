@@ -36,6 +36,8 @@ Press `+` to double simulation speed and `-` to halve it. The multiplier in the 
 
 Press `P` to pause or resume the simulation. You can still move the camera while paused, and the window title shows the pause state.
 
+Press `Space` to warp ahead by 100 physics steps or `Shift+Space` for 1,000. The title bar counts down the remaining steps while the scene stays frozen. Each press adds to any queued steps, and the pause state and playback speed are preserved.
+
 Below the multiplier, the display shows the live counts of burning stars, neutron stars, and black holes and the approximate number of resolved collisions over the past wall-clock second.
 
 Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
