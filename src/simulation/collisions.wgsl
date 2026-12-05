@@ -38,6 +38,7 @@ struct Impact {
     normal: vec3<f32>,
     relative: vec3<f32>,
     angular: vec3<f32>,
+    orbital_angular: vec3<f32>,
     spins: PairSpin,
     masses: vec2<f32>,
     radii: vec2<f32>,
@@ -58,7 +59,8 @@ const INDEX_BITS = 20u;
 const INDEX_MASK = (1u << INDEX_BITS) - 1u;
 const NO_CONTACT = 0xffffffffu;
 const FLYBY_BIT = 0x80000000u;
-const RANK_MAX = 2047.0;
+const CAPTURE_BIT = 0x40000000u;
+const RANK_MAX = 1023.0;
 const BASE_CELL = 0.008;
 const FLYBY_RANGE = 2.5;
 const FLYBY_STRENGTH = 0.12;
@@ -93,6 +95,20 @@ fn closest_approach(delta: vec3<f32>, sweep: vec3<f32>) -> f32 {
     return -dot(delta, sweep) / speed_squared;
 }
 
+fn accretion_time(a: Motion, b: Motion, delta: vec3<f32>, sweep: vec3<f32>, radii: f32) -> f32 {
+    let light = min(a.start_mass.w, b.start_mass.w);
+    let heavy = max(a.start_mass.w, b.start_mass.w);
+    if light > min(1.01 * p.minimum_mass, 0.20 * heavy) { return 2.0; }
+
+    // Capture a slow, nearby particle. Require an inward or comoving
+    // trajectory so a departing jet is not captured by the hole that made it.
+    let reach = 0.96 * FLYBY_RANGE * radii;
+    let speed_sq = dot(sweep, sweep) / (p.dt * p.dt);
+    let capture_speed_sq = 0.025 * 0.025 + 2.0 * heavy / reach;
+    if speed_sq > capture_speed_sq || (dot(delta, sweep) > 0.0 && speed_sq > 1e-8) { return 2.0; }
+    return contact_time(delta, sweep, reach);
+}
+
 fn interaction_rank(a: Motion, b: Motion) -> u32 {
     let delta = b.start_mass.xyz - a.start_mass.xyz;
     let sweep = p.dt * (b.velocity_radius.xyz - a.velocity_radius.xyz);
@@ -102,6 +118,9 @@ fn interaction_rank(a: Motion, b: Motion) -> u32 {
     if any(abs(delta + 0.5 * sweep) > vec3(limit) + 0.5 * abs(sweep)) { return NO_CONTACT; }
     let time = contact_time(delta, sweep, radii);
     if time <= 1.0 { return u32(time * RANK_MAX) << INDEX_BITS; }
+
+    let capture = accretion_time(a, b, delta, sweep, radii);
+    if capture <= 1.0 { return CAPTURE_BIT | (u32(capture * RANK_MAX) << INDEX_BITS); }
 
     let closest = closest_approach(delta, sweep);
     if closest < 0.0 || closest >= 1.0 { return NO_CONTACT; }
@@ -149,47 +168,46 @@ fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, mats: arr
     let b = spacing * (offsets[1] - offset_center);
     let c = spacing * (offsets[2] - offset_center);
     let inertia = masses.x * dot(a, a) + masses.y * dot(b, b) + masses.z * dot(c, c);
-    let expansion = sqrt(0.60 * impact.orbital_energy_twice / inertia);
     let omega = rotational_velocity(array<vec3<f32>, 3>(a, b, c), masses, impact.angular, 0.40 * impact.orbital_energy_twice);
     let turn_a = cross(omega, a);
     let turn_b = cross(omega, b);
     let turn_c = cross(omega, c);
+    let rotation_energy = dot(masses, vec3(dot(turn_a, turn_a), dot(turn_b, turn_b), dot(turn_c, turn_c)));
+    let expansion = sqrt(max(0.0, 0.90 * impact.orbital_energy_twice - rotation_energy) / inertia);
     let orbital = masses.x * cross(a, turn_a) + masses.y * cross(b, turn_b) + masses.z * cross(c, turn_c);
     let spin = impact.angular - orbital;
     let moments = vec3(moment_of_inertia(masses.x, radii.x),
         moment_of_inertia(masses.y, radii.y), moment_of_inertia(masses.z, radii.z));
     let weights = moments / (moments.x + moments.y + moments.z);
-    let spin_a = spin * weights.x;
-    let spin_b = spin * weights.y;
     let va = impact.velocity + a * expansion + turn_a;
     let vb = impact.velocity + b * expansion + turn_b;
     let vc = impact.velocity + c * expansion + turn_c;
-    bodies[first] = remnant(impact.center + a + va * impact.remainder, va, masses.x, style_a, spin_a, mats[0]);
-    bodies[second] = remnant(impact.center + b + vb * impact.remainder, vb, masses.y, style_b, spin_b, mats[1]);
+    bodies[first] = remnant(impact.center + a + va * impact.remainder, va, masses.x, style_a, spin * weights.x, mats[0]);
+    bodies[second] = remnant(impact.center + b + vb * impact.remainder, vb, masses.y, style_b, spin * weights.y, mats[1]);
     bodies[third] = remnant(impact.center + c + vc * impact.remainder, vc, masses.z,
-        mix(style_a, style_b, 0.5), spin - spin_a - spin_b, mats[2]);
+        mix(style_a, style_b, 0.5), spin * weights.z, mats[2]);
 }
 
 fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, transfer: f32) {
     let a_donates = impact.masses.x <= impact.masses.y;
     let donor = min(impact.masses.x, impact.masses.y);
-    let first_mass = impact.masses.x + select(transfer, -transfer, a_donates);
-    let total = impact.masses.x + impact.masses.y;
-    let second_mass = total - first_mass;
-    let fraction = first_mass / total;
-    let reduced_mass = second_mass * fraction;
+    let transferred = select(transfer, -transfer, a_donates);
+    let first_mass = impact.masses.x + transferred;
+    let second_mass = impact.masses.y - transferred;
+    let fractions = vec2(first_mass, second_mass) / (first_mass + second_mass);
+    let reduced_mass = min(first_mass, second_mass) * max(fractions.x, fractions.y);
     let normal = impact.normal;
     let relative = impact.relative;
     let normal_speed = dot(relative, normal);
     let tangent = relative - normal * normal_speed;
     let max_speed_squared = impact.orbital_energy_twice / reduced_mass;
-    let rebound = min(max(-normal_speed * 0.55, 0.08 * escape_speed), sqrt(max_speed_squared));
-    let slide = tangent - 0.15 * surface_slip(impact.spins, impact.radii, normal, relative);
+    let rebound = min(max(-normal_speed * 0.82, 0.08 * escape_speed), sqrt(max_speed_squared));
+    let slide = tangent - 0.10 * surface_slip(impact.spins, impact.radii, normal, relative);
     let slide_squared = dot(slide, slide);
     let slide_budget = max(0.0, max_speed_squared - rebound * rebound);
     let outgoing = normal * rebound + slide * sqrt(min(1.0, slide_budget / max(slide_squared, 1e-20)));
-    let va = impact.velocity - outgoing * (1.0 - fraction);
-    let vb = impact.velocity + outgoing * fraction;
+    let va = impact.velocity - outgoing * fractions.y;
+    let vb = impact.velocity + outgoing * fractions.x;
     let h_a = bodies[first].hydrogen;
     let h_b = bodies[second].hydrogen;
     var mat_a = material(bodies[first]);
@@ -201,16 +219,19 @@ fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, transfer:
     let radius_a = abs(product_radius(first_mass, mat_a));
     let radius_b = abs(product_radius(second_mass, mat_b));
     let gap = normal * (1.02 * (radius_a + radius_b));
-    let spin = impact.angular - reduced_mass * cross(gap, outgoing);
+    let correction = impact.orbital_angular - reduced_mass * cross(gap, outgoing);
     let carried = select(impact.spins.second, -impact.spins.first, a_donates) * (transfer / donor);
     let inertia_a = moment_of_inertia(first_mass, radius_a);
     let inertia_b = moment_of_inertia(second_mass, radius_b);
-    let correction = spin - impact.spins.first - impact.spins.second;
-    let spin_a = impact.spins.first + carried + correction * (inertia_a / (inertia_a + inertia_b));
-    bodies[first] = remnant(impact.center - gap * (1.0 - fraction) + va * impact.remainder, va,
+    // Apply the orbital change to each spin directly. The large body's
+    // angular momentum must not round away the smaller body's spin.
+    let spin_share = vec2(inertia_a, inertia_b) / (inertia_a + inertia_b);
+    let spin_a = impact.spins.first + carried + correction * spin_share.x;
+    let spin_b = impact.spins.second - carried + correction * spin_share.y;
+    bodies[first] = remnant(impact.center - gap * fractions.y + va * impact.remainder, va,
         first_mass, bodies[first].appearance, spin_a, mat_a);
-    bodies[second] = remnant(impact.center + gap * fraction + vb * impact.remainder, vb,
-        second_mass, bodies[second].appearance, spin - spin_a, mat_b);
+    bodies[second] = remnant(impact.center + gap * fractions.x + vb * impact.remainder, vb,
+        second_mass, bodies[second].appearance, spin_b, mat_b);
 }
 
 fn random_unit(seed: u32) -> f32 {
@@ -260,12 +281,14 @@ fn impact_at(first: u32, second: u32, a: Motion, b: Motion, time: f32) -> Impact
     // Measure orbital angular momentum in the pair's center of mass frame.
     let spin_a = bodies[first].spin.xyz;
     let spin_b = bodies[second].spin.xyz;
-    let angular = spin_a + spin_b + reduced_mass * cross(separation, relative);
+    let orbital_angular = reduced_mass * cross(separation, relative);
+    let angular = spin_a + spin_b + orbital_angular;
 
     let radii = abs(vec2(a.velocity_radius.w, b.velocity_radius.w));
     let normal = contact_normal(separation, relative);
     let spins = PairSpin(spin_a, spin_b, vec2(moment_of_inertia(masses.x, radii.x), moment_of_inertia(masses.y, radii.y)));
-    return Impact(center, velocity, normal, relative, angular, spins, masses, radii, reduced_mass * dot(relative, relative), remainder);
+    return Impact(center, velocity, normal, relative, angular, orbital_angular, spins, masses, radii,
+        reduced_mass * dot(relative, relative), remainder);
 }
 
 fn strip_stars(first: u32, second: u32, impact: Impact) -> u32 {
@@ -381,6 +404,17 @@ fn drift_body(index: u32, path: Motion, velocity: vec3<f32>, time: f32) {
     bodies[index].velocity_radius = vec4(velocity, path.velocity_radius.w);
 }
 
+fn resolve_accretion(first: u32, second: u32, a: Motion, b: Motion) {
+    let delta = b.start_mass.xyz - a.start_mass.xyz;
+    let sweep = p.dt * (b.velocity_radius.xyz - a.velocity_radius.xyz);
+    let radii = abs(a.velocity_radius.w) + abs(b.velocity_radius.w);
+    let time = accretion_time(a, b, delta, sweep, radii) * p.dt;
+    let before = population(bodies[first]) + population(bodies[second]);
+    let impact = impact_at(first, second, a, b, time);
+    coalesce(first, second, impact);
+    count_result(first, second, NO_CONTACT, before);
+}
+
 fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
     let start = b.start_mass.xyz - a.start_mass.xyz;
     let relative = b.velocity_radius.xyz - a.velocity_radius.xyz;
@@ -455,6 +489,8 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
             if index < other {
                 if (choice & FLYBY_BIT) != 0u {
                     resolve_flyby(index, other, path, paths[other]);
+                } else if (choice & CAPTURE_BIT) != 0u {
+                    resolve_accretion(index, other, path, paths[other]);
                 } else {
                     let before = population(bodies[index]) + population(bodies[other]);
                     let impact = impact_at(index, other, path, paths[other], candidate_time(path, paths[other]) * p.dt);

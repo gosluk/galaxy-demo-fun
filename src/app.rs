@@ -2,7 +2,7 @@ mod frame_pacing;
 mod launch;
 
 use crate::{camera::Camera, render::Renderer, simulation::{InitialScene, Playback}};
-use frame_pacing::FramePacing;
+use frame_pacing::{FramePacing, GpuPacing};
 use launch::Launch;
 use std::{error::Error, sync::Arc, time::{Duration, Instant}};
 use winit::{
@@ -14,7 +14,6 @@ use winit::{
 };
 
 const MAX_TIME_MULTIPLIER: f32 = (1_u32 << 16) as f32;
-const GPU_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const REDRAW_GRACE: Duration = Duration::from_millis(4);
 const WINDOW_TITLE: &str = "GALAXY // GPU — drag to look, ESC to exit";
 
@@ -29,6 +28,7 @@ struct App {
     paused: bool,
     playback: Playback,
     pacing: FramePacing,
+    gpu_pacing: GpuPacing,
     redraw_requested: Option<Instant>,
     drawable: bool,
     occluded: bool,
@@ -48,6 +48,7 @@ impl App {
             window, renderer, camera: Camera::new(camera_distance), started: now, last_frame: now, last_tick: now,
             time_multiplier: 1.0, paused: false, playback: Playback::default(),
             pacing: FramePacing::new(Duration::from_secs_f64(refresh_hz.recip())),
+            gpu_pacing: GpuPacing::Submitted(now),
             redraw_requested: None, drawable: true, occluded: false,
         })
     }
@@ -136,8 +137,8 @@ impl App {
     fn tick(&mut self, target: &EventLoopWindowTarget<()>) {
         let now = Instant::now();
         self.accrue_playback(now);
-        if !self.renderer.gpu_idle() {
-            target.set_control_flow(ControlFlow::WaitUntil(now + GPU_POLL_INTERVAL));
+        if let Some(wake) = self.gpu_pacing.wait_until(now, self.renderer.gpu_idle()) {
+            target.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
         }
 
@@ -160,7 +161,8 @@ impl App {
             self.renderer.step((now - self.started).as_secs_f32(), self.camera.tracking_mass());
             self.playback.take_step();
             self.pacing.stepped();
-            target.set_control_flow(ControlFlow::WaitUntil(now + GPU_POLL_INTERVAL));
+            let wake = self.gpu_pacing.submitted(Instant::now());
+            target.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
         }
 
@@ -179,7 +181,7 @@ impl App {
         let now = Instant::now();
         if !self.drawable || self.occluded
             || !self.pacing.draw_due(now, self.frame_multiplier(), !self.paused && self.playback.step_ready())
-            || !self.renderer.gpu_idle()
+            || self.gpu_pacing.wait_until(now, self.renderer.gpu_idle()).is_some()
         {
             return;
         }
@@ -204,6 +206,8 @@ impl App {
         ) {
             eprintln!("Rendering failed: {err}");
             target.exit();
+        } else {
+            self.gpu_pacing = GpuPacing::Submitted(Instant::now());
         }
     }
 }
@@ -219,6 +223,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
         Launch::Run { scenario, options, star_retention } => {
+            #[cfg(target_os = "linux")]
+            lower_cpu_priority();
             let mut scene = (scenario.initialize)(&options)?;
             if let Some(star_retention) = star_retention {
                 scene.star_retention = star_retention;
@@ -234,4 +240,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         _ => {}
     })?;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn lower_cpu_priority() {
+    const BACKGROUND_NICE: i32 = 10;
+    // Set the launch thread before winit or the driver creates workers, which
+    // inherit its nice value. Keep a lower priority inherited from the caller.
+    let current = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    if current < BACKGROUND_NICE && unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, BACKGROUND_NICE) } != 0 {
+        eprintln!("Could not lower CPU priority: {}", std::io::Error::last_os_error());
+    } else {
+        eprintln!("CPU scheduling: nice +{}", current.max(BACKGROUND_NICE));
+    }
 }

@@ -26,6 +26,8 @@ The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to
 
 The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera, scroll to move forward or backward, hold the arrow keys to move sideways or vertically, and press Escape to exit. The app prints the graphics adapter at startup. Software Vulkan can make simulation time pass more slowly than wall-clock time.
 
+On Linux, the demo starts at CPU nice +10 and uses Vulkan's low-priority GPU queue when the driver supports it. Startup logs report the active settings. The demo gives the GPU a 2–16 ms idle gap between submissions, including during fast-forward and when a driver uses its default queue priority.
+
 Hold `A` or `D` to orbit the center of mass left or right, and `W` or `S` to orbit above or below. `Q` and `E` orbit up-left and up-right. `Z` and `C` orbit down-left and down-right. All eight directions can make continuous full loops while the camera points toward the center.
 
 Press `+` to double simulation speed and `-` to halve it. The multiplier in the top right ranges from 1× to 2¹⁶× (65,536×) and starts at 1×. Fast-forward draws fewer frames and uses the freed GPU time for extra physics steps. Physics still runs at a fixed timestep. `LIMIT` appears when the GPU falls behind the requested speed.
@@ -42,7 +44,7 @@ This is a toy galaxy designed to recycle material. A star tracks its total mass 
 
 The scenario's reference mass and radius play the roles of one solar mass and radius. For a fresh star of relative mass `m`, the radius scales as `m^0.8` below one and `m^0.55` above one. As hydrogen runs out, the star swells to 2.6 times its fresh radius. A reference star starting at 72% hydrogen burns for 720 simulated seconds. The massive companion in `star-hole-binary` starts with about 12 simulated seconds of fuel, making it an easy first explosion to watch.
 
-At exhaustion the core keeps 28% of the mass and its spin. A core below 2.4 reference masses becomes a neutron star. A heavier core becomes a black hole. The rest bursts out in moving knots of **pure hydrogen**, even though the star has just burned its fuel. This deliberate recycling rule and the accelerated lifetimes are for play. Real supernovae eject a mixture of elements, and most low-mass stars take a different evolutionary path.
+At exhaustion the core keeps 28% of the mass and can spin up as it contracts. Its surface rotation is limited to the model's breakup speed. The ejecta carry the remaining angular momentum in their motion and spin. A core below 2.4 reference masses becomes a neutron star. A heavier core becomes a black hole. The rest bursts out in moving knots of **pure hydrogen**, even though the star has just burned its fuel. This deliberate recycling rule and the accelerated lifetimes are for play. Real supernovae eject a mixture of elements, and most low-mass stars take a different evolutionary path.
 
 A fully resolved explosion releases 2,048 gravitating parcels. Simultaneous explosions share the available GPU body slots. Under pressure, fewer, heavier parcels carry the same mass. An exhausted star keeps its mass and retries if the pool is full. Touching gas parcels stick, and a cloud that collects 0.08 reference masses ignites as a new burning star. Gravity and encounters determine how much gas gathers, escapes, or feeds a compact remnant.
 
@@ -54,6 +56,8 @@ A fully resolved explosion releases 2,048 gravitating parcels. Simultaneous expl
 | A neutron star and a burning star | The neutron star usually tears off a second ordinary star. A star over 1.5 times the neutron star's mass can split the neutron star in two if the impact speed exceeds twice the mutual escape speed. The fragments retain their parent's composition or compact identity. Without a spare slot the pair rebounds. |
 | Two neutron stars | They merge into one neutron star below 2.4 reference masses, or one black hole at or above that mass. Accreted gas can also push a neutron star over the limit. |
 | Any contact with a black hole | A single black hole takes the combined mass and angular momentum. A subsequent jet is a separate event. |
+
+Nearby bodies can absorb a slow incoming or comoving particle from up to 2.4 combined interaction radii if it is at most 20% of the absorber's mass and roughly 0.13 reference masses or less. This models accretion of small ejecta and gas. Mergers carry the incoming orbital angular momentum into the survivor's spin. Rebounds and splits retain most of the available relative motion, and spin changes the direction of a close encounter within a bounded range.
 
 Spinning black holes emit small, already-bound hydrogen stars in two 20° cones around the spin axis. Each successful draw produces one star of fixed target mass for the jet profile. The hole supplies the mass and spin and recoils. Larger holes emit more often. The binary and active-galaxy scenarios retain their prominent plumes.
 

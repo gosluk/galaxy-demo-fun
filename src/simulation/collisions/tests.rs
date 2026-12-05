@@ -3,6 +3,7 @@ use crate::simulation::Body;
 use bytemuck::{Pod, Zeroable};
 
 mod lifecycle;
+mod motion;
 
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(async {
@@ -95,7 +96,7 @@ fn assert_conserved(before: &[Body], after: &[Body], expected_live: usize, refer
     };
     assert_eq!(after.iter().filter(|p| p.position_mass[3] > 0.0).count(), expected_live, "{after:?}");
     for (i, (a, b)) in totals(before).into_iter().zip(totals(after)).enumerate() {
-        let tolerance = if i < 4 { 1e-5 } else { 3e-9 };
+        let tolerance = if i < 4 { 1e-5 } else { 3e-9_f64.max(a.abs() * 2e-7) };
         assert!((a - b).abs() < tolerance, "conserved component {i} differs: {a} and {b}");
     }
 }

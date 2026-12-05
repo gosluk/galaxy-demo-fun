@@ -1,3 +1,4 @@
+mod device;
 mod hud;
 mod post;
 mod telemetry;
@@ -61,10 +62,10 @@ impl Renderer {
         }).await.ok_or("No compatible graphics adapter found")?;
         let info = adapter.get_info();
         eprintln!("Graphics adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
-        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = device::request(&adapter, &wgpu::DeviceDescriptor {
             label: Some("Galaxy device"), required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
-        }, None).await?;
+        }).await?;
         let size = window.inner_size();
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).ok_or("An sRGB surface is required")?;

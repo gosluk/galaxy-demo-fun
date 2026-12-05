@@ -158,12 +158,15 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
         let speed = max(0.004, sqrt(2.0 * mass / p.gravity_softening));
         let center = star.position_mass.xyz;
         let velocity = star.velocity_radius.xyz;
+        let mat = compact_product(core);
+        let core_radius = physical_base(core, mat.kind);
+        let core_spin = limited_vector(star.spin, breakup_angular_momentum(core, core_radius));
+        let parcel_spin = (star.spin - core_spin) / f32(count);
         if lane == 0u {
             var recoil = vec3(0.);
             if count == 1u { let ray = ejecta_ray(0u, count, seed); recoil = ray.xyz * ray.w * (ejecta / mass); }
-            let mat = compact_product(core);
             bodies[parent] = remnant(center - size * recoil, velocity - speed * recoil,
-                core, vec4(0.), star.spin.xyz, mat);
+                core, vec4(0.), core_spin, mat);
             atomicSub(&counters.stars, 1u);
             if mat.kind == NEUTRON { atomicAdd(&counters.neutron_stars, 1u); }
             else { atomicAdd(&counters.black_holes, 1u); }
@@ -173,8 +176,17 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
         for (var i = lane; i < count; i += 128u) {
             let ray = ejecta_ray(i, count, seed);
             let displacement = ray.xyz * ray.w * select(1.0, core / mass, count == 1u);
-            bodies[slots[offset + i].vacant] = remnant(center + size * displacement,
-                velocity + speed * displacement, parcel, vec4(1., 0.42, 0.20, 1.), vec3(0.), Material(HYDROGEN_CLOUD, 1.0));
+            let lever = size * displacement;
+            var turn = vec3(0.);
+            // Opposite rays can carry orbital angular momentum with zero
+            // net kick. The lone parcel or last three rays remain radial.
+            if i < count - select(0u, min(3u, count), count % 2u == 1u) {
+                turn = limited_vector(cross(parcel_spin, lever) / (parcel * dot(lever, lever)), 0.5 * speed);
+            }
+            let intrinsic = parcel_spin - parcel * cross(lever, turn);
+            bodies[slots[offset + i].vacant] = remnant(center + lever,
+                velocity + speed * displacement + turn, parcel, vec4(1., 0.42, 0.20, 1.),
+                intrinsic, Material(HYDROGEN_CLOUD, 1.0));
         }
         workgroupBarrier();
     }
