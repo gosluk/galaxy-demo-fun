@@ -64,6 +64,7 @@ pub(super) struct StellarRules {
     pub capture_radius_at_collapse: f32,
     pub minimum_mass: f32,
     pub jet_profile: JetProfile,
+    pub gas_settling: bool,
 }
 
 impl StellarRules {
@@ -79,6 +80,7 @@ impl StellarRules {
             capture_radius_at_collapse: 1.35 * reference_radius,
             minimum_mass: 0.13 * reference_mass,
             jet_profile: JetProfile::Standard,
+            gas_settling: false,
         }
     }
 
@@ -133,6 +135,15 @@ struct Params {
     star_lifetime: f32,
     burn_interval: u32,
     magnetic_strength: f32,
+    gas_settling: u32,
+}
+
+struct GasPasses {
+    bin: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+    sample: wgpu::ComputePipeline,
+    apply: wgpu::ComputePipeline,
+    reset_grid_count: wgpu::ComputePipeline,
 }
 
 pub(super) struct Collisions {
@@ -143,6 +154,7 @@ pub(super) struct Collisions {
     buckets: wgpu::Buffer,
     group: wgpu::BindGroup,
     begin: wgpu::ComputePipeline,
+    gas: Option<GasPasses>,
     bin: wgpu::ComputePipeline,
     allocate: wgpu::ComputePipeline,
     scatter: wgpu::ComputePipeline,
@@ -183,6 +195,7 @@ impl Collisions {
                 star_lifetime: rules.star_lifetime,
                 burn_interval: (rules.star_lifetime / DEFAULT_STAR_LIFETIME).ceil().max(1.0) as u32,
                 magnetic_strength: rules.magnetic_strength,
+                gas_settling: u32::from(rules.gas_settling),
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -202,7 +215,7 @@ impl Collisions {
             wgpu::BufferUsages::COPY_DST,
         );
         let entries = storage("Collision grid entries", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
-        let choices = storage("First contact chosen by each body", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
+        let choices = storage("Contact choice and gas collapse rate", u64::from(capacity) * 8, wgpu::BufferUsages::empty());
         let vacant = storage("Vacant and exhausted body slot lists", u64::from(capacity) * 8, wgpu::BufferUsages::empty());
         let lights = storage("Transient lights and supernova shockwaves", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
         let buffers = [&params, bodies, motion, &buckets, &entries, &choices, &vacant, &counters, &lights];
@@ -210,7 +223,7 @@ impl Collisions {
             binding: index as u32,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
-                ty: if index == 0 { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: index == 2 } },
+                ty: if index == 0 { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: false } },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -227,7 +240,7 @@ impl Collisions {
             device, "Stellar collisions and jets", &[
                 super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("collisions.wgsl"),
                 include_str!("stellar_fragments.wgsl"), include_str!("stellar_impact_burst.wgsl"),
-                include_str!("collision_grid.wgsl"), include_str!("jets.wgsl"),
+                include_str!("collision_grid.wgsl"), include_str!("gas_settling.wgsl"), include_str!("jets.wgsl"),
                 include_str!("stellar.wgsl"), include_str!("black_hole_burst.wgsl"),
             ],
         );
@@ -241,6 +254,13 @@ impl Collisions {
             lights, light_count, probe_count, counters, buckets, group, body_groups: capacity.div_ceil(WORKGROUP),
             allocate: pipeline("allocate_buckets"), scatter: pipeline("scatter_paths"),
             bucket_groups: bucket_count.div_ceil(WORKGROUP),
+            gas: rules.gas_settling.then(|| GasPasses {
+                bin: pipeline("bin_gas"),
+                scatter: pipeline("scatter_gas"),
+                sample: pipeline("sample_gas"),
+                apply: pipeline("apply_gas"),
+                reset_grid_count: pipeline("reset_grid_count"),
+            }),
             begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
             resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
             fragment: pipeline("scatter_stellar_impacts"),
@@ -262,6 +282,25 @@ impl Collisions {
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_pipeline(&self.begin);
         pass.dispatch_workgroups(1, 1, 1);
+        if let Some(gas) = &self.gas {
+            for (pipeline, groups) in [
+                (&gas.bin, self.body_groups),
+                (&self.allocate, self.bucket_groups),
+                (&gas.scatter, self.body_groups),
+                (&gas.sample, self.body_groups),
+                (&gas.apply, self.body_groups),
+                (&gas.reset_grid_count, 1),
+            ] {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+            drop(pass);
+            encoder.clear_buffer(&self.buckets, 0, None);
+            pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Resolve contacts after gas settling"), timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.group, &[]);
+        }
         pass.set_pipeline(&self.bin);
         pass.dispatch_workgroups(self.body_groups, 1, 1);
         pass.set_pipeline(&self.allocate);

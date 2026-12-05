@@ -107,7 +107,7 @@ fn bucket_index(cell: vec3<i32>, tier: u32) -> u32 {
 
 fn insert_path(index: u32) -> u32 {
     if index >= p.capacity { return 0u; }
-    atomicStore(&choices[index], NO_CONTACT);
+    atomicStore(&choices[index].pair, NO_CONTACT);
     let path = paths[index];
     if path.start_mass.w <= 0.0 {
         // A star marked for removal still occupies its slot in this snapshot.
@@ -212,7 +212,7 @@ fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
                         let rank = interaction_rank(path, paths[other]);
                         if rank != NO_CONTACT {
                             best = min(best, rank | other);
-                            atomicMin(&choices[other], rank | index);
+                            atomicMin(&choices[other].pair, rank | index);
                         }
                     }
                 }
@@ -220,6 +220,6 @@ fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if best != NO_CONTACT {
-        atomicMin(&choices[index], best);
+        atomicMin(&choices[index].pair, best);
     }
 }

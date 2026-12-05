@@ -23,7 +23,7 @@ The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to
 | `double-hole-binary` | Two orbiting supermassive black holes with different spin axes and two plumes each. |
 | `active-galaxy` | Two mid-sized galaxies with 450,000 stars between them make a grazing encounter. Each has an enormous central black hole with two dense red jets along its own disc axis. |
 | `magnetar-ejecta` | Three streams of ionized stellar ejecta pass a rapidly spinning magnetar alongside a neutral star. |
-| `hydrogen-cloud` | 300,000 hydrogen parcels with small random spins and slow drift. Local overdensities can collapse and form stars through mergers. |
+| `hydrogen-cloud` | 844,000 hydrogen parcels in a slowly rotating cloud. Converging gas loses energy and dense, bound gas gradually forms stars. |
 | `ringmaker` | A fast, invisible interloper passes through a face-on disc near its center, disturbing the stellar orbits and driving an outward ripple. |
 | `triple-encounter` | Two mid-sized discs collide at a steep angle while rotating in opposite directions. A much larger galaxy approaches from the distance for a second encounter. |
 

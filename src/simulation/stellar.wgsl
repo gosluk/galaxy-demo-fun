@@ -92,10 +92,16 @@ fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if bodies[i].velocity_radius.w <= 0.0 { return; }
     if bodies[i].kind == HYDROGEN_CLOUD {
-        // A coarse parcel can already be self-gravitating when the pool is full.
         let gas = bodies[i];
-        if gas.position_mass.w >= IGNITION_MASS_RATIO * p.reference_mass &&
-            gas.position_mass.w <= p.stellar_mass_limit {
+        var can_ignite = gas.position_mass.w >= IGNITION_MASS_RATIO * p.reference_mass;
+        if p.gas_settling != 0u {
+            let rate = choices[i].collapse_rate;
+            let chance = 1.0 - exp(-p.dt * rate);
+            let seed = (i * 0x9e3779b9u) ^ (counters.step_index * 0x85ebca6bu);
+            can_ignite = gas.position_mass.w > 0.20 * p.reference_mass &&
+                gas.activity < 0.25 && random_unit(seed) < chance;
+        }
+        if can_ignite && gas.position_mass.w <= p.stellar_mass_limit {
             let star = remnant(gas.position_mass.xyz, gas.velocity_radius.xyz, gas.position_mass.w,
                 gas.appearance, gas.spin.xyz, Material(BURNING, gas.hydrogen, false, 0.0));
             bodies[i] = star;

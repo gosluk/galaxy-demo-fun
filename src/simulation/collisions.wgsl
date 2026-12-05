@@ -17,6 +17,7 @@ struct Params {
     star_lifetime: f32,
     burn_interval: u32,
     magnetic_strength: f32,
+    gas_settling: u32,
 }
 
 struct Counters {
@@ -56,8 +57,12 @@ struct Impact {
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
-@group(0) @binding(2) var<storage, read> paths: array<Motion>;
-@group(0) @binding(5) var<storage, read_write> choices: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> paths: array<Motion>;
+struct ContactChoice {
+    pair: atomic<u32>,
+    collapse_rate: f32,
+}
+@group(0) @binding(5) var<storage, read_write> choices: array<ContactChoice>;
 // Direct impacts use the queue before burn_fuel reuses it for lifecycle events.
 struct SlotLists { vacant: u32, queued: u32 }
 @group(0) @binding(6) var<storage, read_write> slots: array<SlotLists>;
@@ -356,7 +361,8 @@ fn merged_material(a: Body, b: Body) -> Material {
     let fraction_b = b.position_mass.w / total;
     let h = mix(a.hydrogen, b.hydrogen, fraction_b);
     let ionization = mix(plasma_ionization(a), plasma_ionization(b), fraction_b);
-    if a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD && total < IGNITION_MASS_RATIO * p.reference_mass {
+    if a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD &&
+        (p.gas_settling != 0u || total < IGNITION_MASS_RATIO * p.reference_mass) {
         return Material(HYDROGEN_CLOUD, h, false, ionization);
     }
     let burning_a = a.kind == BURNING && a.activity > 0.0;
@@ -588,10 +594,10 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
 
-    let choice = atomicLoad(&choices[index]);
+    let choice = atomicLoad(&choices[index].pair);
     if choice != NO_CONTACT {
         let other = choice & INDEX_MASK;
-        let other_choice = atomicLoad(&choices[other]);
+        let other_choice = atomicLoad(&choices[other].pair);
         // The pair can be changed only by its lower-index member, and only
         // when both participants chose this same contact from the snapshot.
         if other_choice != NO_CONTACT && (other_choice & INDEX_MASK) == index {

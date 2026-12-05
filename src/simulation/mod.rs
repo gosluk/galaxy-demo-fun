@@ -133,6 +133,10 @@ impl InitialScene {
         self.stellar_rules.jet_profile = JetProfile::Galactic;
     }
 
+    pub(crate) fn enable_gas_settling(&mut self) {
+        self.stellar_rules.gas_settling = true;
+    }
+
     pub fn reference_radius(&self) -> f32 {
         self.stellar_rules.reference_radius
     }
