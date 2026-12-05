@@ -199,6 +199,40 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
 }
 
 #[test]
+fn swept_grid_finds_contacts_across_tiers_tiles_and_workgroups() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let mut input = Vec::new();
+    let mut hits = 0;
+    for i in 0..257 {
+        // Place independent encounters on both sides of signed grid boundaries.
+        let x = (i % 17 - 8) as f32 * 0.512;
+        let y = (i / 17 - 8) as f32 * 0.512;
+        let sweep = 0.006 * (1 << (i % 6)) as f32;
+        let miss = i % 7 == 0;
+        let mut moving = star(rules, x - sweep * 0.75, y, sweep * 30.0, 1.0);
+        moving.velocity_radius[1] = 0.0;
+        let mut hole = black_hole(rules, x, y + if miss { 0.01 } else { 0.0 }, 1.0);
+        hole.spin = [0.0; 4];
+        let pair = if i % 2 == 0 { [hole, moving] } else { [moving, hole] };
+        input.extend([pair[0], Body::zeroed(), pair[1]]);
+        hits += u32::from(!miss);
+    }
+    let (result, _) = step(&device, &queue, &input, rules, hits);
+    for (i, group) in result.chunks_exact(3).enumerate() {
+        assert_eq!(group[1].position_mass[3], 0.0);
+        if i % 7 == 0 {
+            assert_eq!(group[0].position_mass[3], input[3 * i].position_mass[3]);
+            assert_eq!(group[2].position_mass[3], input[3 * i + 2].position_mass[3]);
+        } else {
+            assert_eq!(group[0].position_mass[3], rules.collapse_mass + rules.reference_mass);
+            assert!(group[0].velocity_radius[3] < 0.0);
+            assert_eq!(group[2].position_mass[3], 0.0);
+        }
+    }
+}
+
+#[test]
 fn gpu_spin_changes_exchange_and_split_trajectories() {
     let Some((device, queue)) = gpu() else {
         eprintln!("Skipping spin collision GPU test without a graphics adapter");
@@ -524,6 +558,8 @@ fn gravity_and_camera_include_halo_black_holes_and_distant_stars() {
     queue.submit([encoder.finish()]);
     let swept = readback::<[[f32; 4]; 2]>(&device, &paths);
     assert_eq!(swept[1][1], hole.velocity_radius);
+    assert_eq!(swept[0], [[0.0; 4]; 2]);
+    assert_eq!(swept[2], [[0.0; 4]; 2]);
 }
 
 #[test]
@@ -589,7 +625,7 @@ fn escaped_stars_leave_the_simulation_and_population_counts() {
 }
 
 #[test]
-fn gravity_combines_dense_leaf_shards_and_rebuilds_traversal_links() {
+fn gravity_combines_dense_leaves_and_rebuilds_after_bodies_move() {
     let Some((device, queue)) = gpu() else {
         eprintln!("Skipping gravity GPU test without a graphics adapter");
         return;

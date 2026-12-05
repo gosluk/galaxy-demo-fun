@@ -15,11 +15,6 @@ struct Params {
     gravity_softening: f32,
 }
 
-struct Link {
-    cell: vec3<i32>,
-    tier_and_next: u32,
-}
-
 struct Counters {
     tiers: atomic<u32>,
     free_count: atomic<u32>,
@@ -29,6 +24,7 @@ struct Counters {
     stars: atomic<u32>,
     black_holes: atomic<u32>,
     resolved: atomic<u32>,
+    colliders: atomic<u32>,
 }
 
 struct Impact {
@@ -47,8 +43,6 @@ struct Impact {
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read> paths: array<Motion>;
-@group(0) @binding(3) var<storage, read_write> buckets: array<atomic<u32>>;
-@group(0) @binding(4) var<storage, read_write> links: array<Link>;
 @group(0) @binding(5) var<storage, read_write> choices: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> vacant: array<u32>;
 @group(0) @binding(7) var<storage, read_write> counters: Counters;
@@ -66,79 +60,6 @@ const NEAR_RADIUS = 0.0065;
 const SPARK_TIME = 0.085;
 const IMPACT_TIME = 0.22;
 const THIRD_STAR_CHANCE = 0.25;
-
-var<workgroup> group_tiers: atomic<u32>;
-
-fn cell_width(tier: u32) -> f32 {
-    return BASE_CELL * exp2(f32(tier));
-}
-
-fn midpoint(path: Motion) -> vec3<f32> {
-    return path.start_mass.xyz + 0.5 * p.dt * path.velocity_radius.xyz;
-}
-
-fn sweep_half_size(path: Motion) -> vec3<f32> {
-    return FLYBY_RANGE * abs(path.velocity_radius.w) + 0.5 * p.dt * abs(path.velocity_radius.xyz);
-}
-
-fn grid_cell(point: vec3<f32>, width: f32) -> vec3<i32> {
-    return vec3<i32>(clamp(floor(point / width), vec3(-1e9), vec3(1e9)));
-}
-
-fn hash_cell(cell: vec3<i32>, tier: u32) -> u32 {
-    let key = bitcast<vec3<u32>>(cell);
-    let mixed = (key.x * 73856093u) ^ (key.y * 19349663u) ^ (key.z * 83492791u) ^ (tier * 0x9e3779b9u);
-    return (mixed ^ (mixed >> 16u)) & p.bucket_mask;
-}
-
-@compute @workgroup_size(1)
-fn begin_step() {
-    atomicStore(&counters.tiers, 0u);
-    atomicStore(&counters.free_count, 0u);
-    atomicStore(&counters.allocated, 0u);
-    atomicStore(&counters.flash_count, 0u);
-    counters.step_index += 1u;
-}
-
-fn insert_path(index: u32) -> u32 {
-    if index >= p.capacity { return 0u; }
-    atomicStore(&choices[index], NO_CONTACT);
-    let path = paths[index];
-    if path.start_mass.w <= 0.0 {
-        // A star marked for removal still occupies its slot in this snapshot.
-        if path.start_mass.w == 0.0 {
-            vacant[atomicAdd(&counters.free_count, 1u)] = index;
-        }
-        return 0u;
-    }
-    if path.velocity_radius.w == 0.0 { return 0u; }
-
-    let half = sweep_half_size(path);
-    let extent = 2.0 * max(half.x, max(half.y, half.z));
-    var tier = 0u;
-    var width = BASE_CELL;
-    while width < extent && tier < 31u {
-        width *= 2.0;
-        tier++;
-    }
-    let cell = grid_cell(midpoint(path), width);
-    let previous = atomicExchange(&buckets[hash_cell(cell, tier)], index + 1u);
-    links[index] = Link(cell, (tier << INDEX_BITS) | previous);
-    return 1u << tier;
-}
-
-@compute @workgroup_size(128)
-fn bin_paths(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    if lane == 0u { atomicStore(&group_tiers, 0u); }
-    workgroupBarrier();
-    let tier = insert_path(id.x);
-    if tier != 0u { atomicOr(&group_tiers, tier); }
-    workgroupBarrier();
-    if lane == 0u {
-        let occupied_tiers = atomicLoad(&group_tiers);
-        if occupied_tiers != 0u { atomicOr(&counters.tiers, occupied_tiers); }
-    }
-}
 
 // Solve for the first intersection of the two swept spheres, in [0, 1].
 // A value above one means the paths never meet during this step.
@@ -186,53 +107,6 @@ fn interaction_rank(a: Motion, b: Motion) -> u32 {
     return FLYBY_BIT | (rank << INDEX_BITS);
 }
 
-@compute @workgroup_size(128)
-fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
-    let index = id.x;
-    if index >= p.capacity { return; }
-    let path = paths[index];
-    if path.start_mass.w <= 0.0 || path.velocity_radius.w == 0.0 { return; }
-    let own_tier = links[index].tier_and_next >> INDEX_BITS;
-    let middle = midpoint(path);
-    let half = sweep_half_size(path);
-    var tiers = atomicLoad(&counters.tiers) & (0xffffffffu << own_tier);
-    var best = NO_CONTACT;
-    while tiers != 0u {
-        let tier = firstTrailingBit(tiers);
-        tiers &= tiers - 1u;
-        let width = cell_width(tier);
-        // Each potential partner's sweep fits inside one cell's width.
-        let reach = half + 0.5 * width;
-        let lo = grid_cell(middle - reach, width);
-        let hi = grid_cell(middle + reach, width);
-        for (var z = lo.z; z <= hi.z; z++) {
-            for (var y = lo.y; y <= hi.y; y++) {
-                for (var x = lo.x; x <= hi.x; x++) {
-                    let cell = vec3(x, y, z);
-                    var entry = atomicLoad(&buckets[hash_cell(cell, tier)]);
-                    while entry != 0u {
-                        let other = entry - 1u;
-                        let link = links[other];
-                        entry = link.tier_and_next & INDEX_MASK;
-                        if (link.tier_and_next >> INDEX_BITS) != tier || any(link.cell != cell) { continue; }
-                        // The smaller sweep tests unequal tiers. In a shared tier
-                        // the lower slot index tests the pair.
-                        if tier == own_tier && other <= index { continue; }
-                        let rank = interaction_rank(path, paths[other]);
-                        if rank != NO_CONTACT {
-                            best = min(best, rank | other);
-                            atomicMin(&choices[other], rank | index);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if best != NO_CONTACT {
-        atomicMin(&choices[index], best);
-    }
-}
-
 fn member_radius(mass: f32, hole: bool) -> f32 {
     if hole {
         return -p.capture_radius_at_collapse * (mass / p.collapse_mass);
@@ -273,10 +147,10 @@ fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, impact: I
         member_radius(masses.y, masses.y >= p.collapse_mass), member_radius(masses.z, masses.z >= p.collapse_mass)));
     let spacing = 1.45 * max(radii.x, max(radii.y, radii.z));
     let normal = impact.normal;
-    let sideways = impact.relative - normal * dot(impact.relative, normal);
+    let plane_normal = cross(normal, impact.relative);
     let axis = select(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), abs(normal.x) > 0.75);
     var tangent = normalize(cross(normal, axis));
-    if dot(sideways, sideways) > 1e-20 { tangent = normalize(sideways); }
+    if dot(plane_normal, plane_normal) > 1e-20 { tangent = normalize(cross(plane_normal, normal)); }
 
     // Expand and rotate a triangle around the center of mass. The rotation
     // and expansion velocities are perpendicular, so their budgets add.
@@ -378,7 +252,8 @@ fn resolve_pair(first: u32, second: u32, a: Motion, b: Motion) -> u32 {
     let masses = vec2(a.start_mass.w, b.start_mass.w);
     let total = masses.x + masses.y;
     let fraction_b = masses.y / total;
-    let velocity = mix(a.velocity_radius.xyz, b.velocity_radius.xyz, fraction_b);
+    // Compute both weights directly to retain the lighter body's momentum.
+    let velocity = a.velocity_radius.xyz * (masses.x / total) + b.velocity_radius.xyz * fraction_b;
     let center = mix(a.start_mass.xyz, b.start_mass.xyz, fraction_b) + velocity * time;
     let relative = b.velocity_radius.xyz - a.velocity_radius.xyz;
     let separation = b.start_mass.xyz - a.start_mass.xyz + relative * time;
@@ -521,16 +396,17 @@ fn near_miss(probe: Motion, probe_index: u32) -> vec4<f32> {
         let reach = half + NEAR_RADIUS + 0.5 * width;
         let lo = grid_cell(middle - reach, width);
         let hi = grid_cell(middle + reach, width);
+        if empty_neighborhood(lo, hi, tier) { continue; }
         for (var z = lo.z; z <= hi.z; z++) {
             for (var y = lo.y; y <= hi.y; y++) {
                 for (var x = lo.x; x <= hi.x; x++) {
                     let cell = vec3(x, y, z);
-                    var entry = atomicLoad(&buckets[hash_cell(cell, tier)]);
-                    while entry != 0u {
-                        let other = entry - 1u;
-                        let link = links[other];
-                        entry = link.tier_and_next & INDEX_MASK;
-                        if other == probe_index || (link.tier_and_next >> INDEX_BITS) != tier || any(link.cell != cell) { continue; }
+                    let bucket = bucket_index(cell, tier);
+                    let end = grid.buckets[bucket].end;
+                    for (var entry = atomicLoad(&grid.buckets[bucket].start); entry < end; entry++) {
+                        let candidate = entries[entry];
+                        let other = candidate.tier_and_slot & INDEX_MASK;
+                        if other == probe_index || (candidate.tier_and_slot >> INDEX_BITS) != tier || any(candidate.cell != cell) { continue; }
                         let path = paths[other];
                         if path.velocity_radius.w <= 0.0 { continue; }
                         let delta = path.start_mass.xyz - probe.start_mass.xyz;

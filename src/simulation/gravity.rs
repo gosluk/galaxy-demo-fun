@@ -7,7 +7,8 @@ const TREE_DEPTH: u32 = 6;
 const FOLLOW_DEPTH: u32 = 5;
 const FIELD_SIZE: u32 = 33;
 const FIELD_CELL: f32 = 0.30;
-const BIN_SHARDS: u32 = 16;
+// Keep the partial-sum allocation in sync with MOMENT_BLOCK in gravity.wgsl.
+const MOMENT_BLOCK: u32 = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -18,8 +19,8 @@ struct Params {
     leaf_resolution: u32,
     cell_size: f32,
     softening_squared: f32,
-    bin_shards: u32,
     star_retention_radius_squared: f32,
+    padding: u32,
 }
 
 pub(super) struct Gravity {
@@ -27,9 +28,11 @@ pub(super) struct Gravity {
     tree: wgpu::Buffer,
     group: wgpu::BindGroup,
     bin: wgpu::ComputePipeline,
+    allocate: wgpu::ComputePipeline,
+    order: wgpu::ComputePipeline,
+    blocks: wgpu::ComputePipeline,
     leaves: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
-    thread: wgpu::ComputePipeline,
     field: wgpu::ComputePipeline,
     kick: wgpu::ComputePipeline,
     level_stride: u32,
@@ -53,7 +56,7 @@ impl Gravity {
             label: Some("Gravity parameters"),
             contents: bytemuck::bytes_of(&Params {
                 dt, body_count: count, field_size: FIELD_SIZE, leaf_resolution: 1 << TREE_DEPTH,
-                cell_size: FIELD_CELL, softening_squared: SOFTENING * SOFTENING, bin_shards: BIN_SHARDS,
+                cell_size: FIELD_CELL, softening_squared: SOFTENING * SOFTENING, padding: 0,
                 star_retention_radius_squared: star_retention.radius_squared(),
             }),
             usage: wgpu::BufferUsages::UNIFORM,
@@ -72,9 +75,12 @@ impl Gravity {
             label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | extra, mapped_at_creation: false,
         });
         let bins = storage(
-            "Sharded gravity leaf moments", u64::from(level_count(TREE_DEPTH) * BIN_SHARDS) * 16,
+            "Live count and gravity leaf counts", u64::from(level_count(TREE_DEPTH) + 1) * 4,
             wgpu::BufferUsages::COPY_DST,
         );
+        let body_order = storage("Bodies ordered by gravity leaf", u64::from(count) * 4, wgpu::BufferUsages::empty());
+        let leaf_slots = storage("Body leaf and offset", u64::from(count) * 8, wgpu::BufferUsages::empty());
+        let block_moments = storage("Partial gravity moments", u64::from(count.div_ceil(MOMENT_BLOCK)) * 16, wgpu::BufferUsages::empty());
         let tree = storage(
             "Gravity tree", u64::from(level_start(TREE_DEPTH + 1)) * std::mem::size_of::<MassSample>() as u64,
             wgpu::BufferUsages::COPY_SRC,
@@ -84,10 +90,11 @@ impl Gravity {
         let types = [
             wgpu::BufferBindingType::Uniform, wgpu::BufferBindingType::Uniform,
             storage_type(true), storage_type(false), storage_type(false), storage_type(false), storage_type(false),
+            storage_type(false), storage_type(false), storage_type(false),
         ];
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Gravity inputs"),
-            entries: &std::array::from_fn::<_, 7, _>(|index| wgpu::BindGroupLayoutEntry {
+            entries: &std::array::from_fn::<_, 10, _>(|index| wgpu::BindGroupLayoutEntry {
                 binding: index as u32,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer { ty: types[index], has_dynamic_offset: index == 1, min_binding_size: None },
@@ -99,6 +106,7 @@ impl Gravity {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &levels, offset: 0, size: NonZeroU64::new(16) }),
             bodies.as_entire_binding(), motion.as_entire_binding(), bins.as_entire_binding(),
             tree.as_entire_binding(), acceleration.as_entire_binding(),
+            body_order.as_entire_binding(), leaf_slots.as_entire_binding(), block_moments.as_entire_binding(),
         ];
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Gravity buffers"), layout: &layout,
@@ -106,7 +114,9 @@ impl Gravity {
                 wgpu::BindGroupEntry { binding: binding as u32, resource }
             }).collect::<Vec<_>>(),
         });
-        let module = body_shader(device, "Mass tree and acceleration mesh", include_str!("gravity.wgsl"));
+        let module = body_shader(device, "Mass tree and acceleration mesh", concat!(
+            include_str!("gravity.wgsl"), "\n", include_str!("mass_tree.wgsl"),
+        ));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Gravity pipeline layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[],
         });
@@ -115,8 +125,9 @@ impl Gravity {
         });
         Self {
             bins, tree, group, level_stride, body_groups: count.div_ceil(WORKGROUP),
-            bin: pipeline("bin_mass"), leaves: pipeline("write_leaves"), reduce: pipeline("reduce_level"),
-            thread: pipeline("thread_tree"), field: pipeline("sample_field"), kick: pipeline("kick"),
+            bin: pipeline("bin_mass"), allocate: pipeline("allocate_leaves"), order: pipeline("order_bodies"),
+            blocks: pipeline("sum_blocks"), leaves: pipeline("write_leaves"), reduce: pipeline("reduce_level"),
+            field: pipeline("sample_field"), kick: pipeline("kick"),
         }
     }
 
@@ -128,6 +139,12 @@ impl Gravity {
         pass.set_bind_group(0, &self.group, &[TREE_DEPTH * self.level_stride]);
         pass.set_pipeline(&self.bin);
         pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.allocate);
+        pass.dispatch_workgroups(level_count(TREE_DEPTH).div_ceil(WORKGROUP), 1, 1);
+        pass.set_pipeline(&self.order);
+        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.blocks);
+        pass.dispatch_workgroups(self.body_groups, 1, 1);
         pass.set_pipeline(&self.leaves);
         pass.dispatch_workgroups(level_count(TREE_DEPTH).div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.reduce);
@@ -135,8 +152,6 @@ impl Gravity {
             pass.set_bind_group(0, &self.group, &[depth * self.level_stride]);
             pass.dispatch_workgroups(level_count(depth).div_ceil(WORKGROUP), 1, 1);
         }
-        pass.set_pipeline(&self.thread);
-        pass.dispatch_workgroups(level_start(TREE_DEPTH + 1).div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.field);
         pass.dispatch_workgroups(FIELD_SIZE.pow(3).div_ceil(WORKGROUP), 1, 1);
     }

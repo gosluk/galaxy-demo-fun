@@ -5,20 +5,20 @@ struct Params {
     leaf_resolution: u32,
     cell_size: f32,
     softening_squared: f32,
-    bin_shards: u32,
     star_retention_radius_squared: f32,
+    padding: u32,
 }
 
 struct Bins {
-    sums: array<atomic<u32>>,
+    live: atomic<u32>,
+    counts: array<atomic<u32>>,
 }
 
 struct Node {
     position_mass: vec4<f32>,
     radius: f32,
     children: u32,
-    next: u32,
-    pad: u32,
+    leaf_start: u32,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -29,7 +29,12 @@ struct Node {
 @group(0) @binding(5) var<storage, read_write> tree: array<Node>;
 @group(0) @binding(6) var<storage, read_write> field: array<vec4<f32>>;
 
-const NO_NODE = 0xffffffffu;
+@group(0) @binding(7) var<storage, read_write> body_order: array<u32>;
+@group(0) @binding(8) var<storage, read_write> leaf_slots: array<vec2<u32>>;
+@group(0) @binding(9) var<storage, read_write> block_moments: array<vec4<f32>>;
+
+const MOMENT_BLOCK = 32u;
+const OPENING_RATIO_SQUARED = 0.36;
 
 fn spread_bits(value: u32) -> u32 {
     let a = (value | (value << 8u)) & 0x0000f00fu;
@@ -45,145 +50,78 @@ fn leaf_index(position: vec3<f32>) -> u32 {
     return spread_bits(cell.x) | (spread_bits(cell.y) << 1u) | (spread_bits(cell.z) << 2u);
 }
 
-fn add_moment(index: u32, value: f32) {
-    var bits = atomicLoad(&bins.sums[index]);
-    loop {
-        let next = bitcast<u32>(bitcast<f32>(bits) + value);
-        let attempt = atomicCompareExchangeWeak(&bins.sums[index], bits, next);
-        if attempt.exchanged { break; }
-        bits = attempt.old_value;
+// Evaluate a sibling group together, leaving only opened branches on the stack.
+fn branch_force(root_index: u32, position: vec3<f32>) -> vec3<f32> {
+    let root = tree[root_index];
+    let root_delta = root.position_mass.xyz - position;
+    let root_dist = dot(root_delta, root_delta);
+    if root.radius * root.radius <= OPENING_RATIO_SQUARED * root_dist {
+        let inv = inverseSqrt(root_dist + p.softening_squared);
+        return root_delta * (root.position_mass.w * inv * inv * inv);
     }
-}
-
-@compute @workgroup_size(128)
-fn bin_mass(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.body_count { return; }
-    let body = bodies[id.x].position_mass;
-    if body.w <= 0.0 { return; }
-    // Neighboring lanes use different accumulators even when their bodies
-    // are in the same leaf. The leaf pass combines all the partial moments.
-    let shard = (id.x ^ (id.x >> 7u)) & (p.bin_shards - 1u);
-    let bin = (leaf_index(body.xyz) * p.bin_shards + shard) * 4u;
-    let moments = body.xyz * body.w;
-    add_moment(bin, moments.x);
-    add_moment(bin + 1u, moments.y);
-    add_moment(bin + 2u, moments.z);
-    add_moment(bin + 3u, body.w);
-}
-
-@compute @workgroup_size(128)
-fn write_leaves(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= level.y { return; }
-    let first = id.x * p.bin_shards * 4u;
-    var moments = vec4(0.0);
-    for (var offset = 0u; offset < p.bin_shards * 4u; offset += 4u) {
-        let bin = first + offset;
-        let mass = bitcast<f32>(atomicLoad(&bins.sums[bin + 3u]));
-        if mass > 0.0 {
-            moments += vec4(
-                bitcast<f32>(atomicLoad(&bins.sums[bin])),
-                bitcast<f32>(atomicLoad(&bins.sums[bin + 1u])),
-                bitcast<f32>(atomicLoad(&bins.sums[bin + 2u])),
-                mass,
-            );
-        }
-    }
-    var center = vec3(0.0);
-    if moments.w > 0.0 {
-        center = moments.xyz / moments.w;
-    }
-    tree[level.x + id.x] = Node(vec4(center, moments.w), 0.0, 0u, NO_NODE, 0u);
-}
-
-@compute @workgroup_size(128)
-fn reduce_level(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= level.y { return; }
-    let index = level.x + id.x;
-    let first = 8u * index + 1u;
-    var sum = vec4(0.0);
-    var children = 0u;
-    for (var lane = 0u; lane < 8u; lane++) {
-        let child = tree[first + lane].position_mass;
-        sum += vec4(child.xyz * child.w, child.w);
-        children |= u32(child.w > 0.0) << lane;
-    }
-    var result = Node(vec4(0.0), 0.0, children, NO_NODE, 0u);
-    if sum.w > 0.0 {
-        let center = sum.xyz / sum.w;
-        var bound = 0.0;
-        var occupied = children;
-        while occupied != 0u {
-            let child = tree[first + firstTrailingBit(occupied)];
-            bound = max(bound, distance(child.position_mass.xyz, center) + child.radius);
-            occupied &= occupied - 1u;
-        }
-        result.position_mass = vec4(center, sum.w);
-        result.radius = bound;
-    }
-    tree[index] = result;
-}
-
-@compute @workgroup_size(128)
-fn thread_tree(@builtin(global_invocation_id) id: vec3<u32>) {
-    let index = id.x;
-    if index >= arrayLength(&tree) || tree[index].position_mass.w <= 0.0 { return; }
-    // Find the next occupied sibling of this node or one of its ancestors.
-    // Masks are final after reduction. Only this invocation writes this link.
-    var node = index;
-    while node != 0u {
-        let parent = (node - 1u) / 8u;
-        let lane = (node - 1u) % 8u;
-        let following = tree[parent].children & (0xfeu << lane);
-        if following != 0u {
-            tree[index].next = 8u * parent + 1u + firstTrailingBit(following);
-            return;
-        }
-        node = parent;
-    }
-}
-
-fn tree_force(position: vec3<f32>, own_mass: f32) -> vec3<f32> {
-    var own_shift = 3u * firstLeadingBit(p.leaf_resolution);
-    var own_leaf = 0u;
-    var own_node = NO_NODE;
-    if own_mass > 0.0 {
-        own_leaf = leaf_index(position);
-        own_node = 0u;
-    }
-
     var force = vec3(0.0);
-    var index = 0u;
-    while index != NO_NODE {
-        let node = tree[index];
-        var source = node.position_mass;
-        if index == own_node && source.w > 0.0 {
-            if own_shift != 0u {
-                // Track the one branch that contains the body being evaluated.
-                own_shift -= 3u;
-                own_node = 8u * index + 1u + ((own_leaf >> own_shift) & 7u);
-                index = 8u * index + 1u + firstTrailingBit(node.children);
-                continue;
-            }
-            let mass = source.w - own_mass;
-            source = vec4(0.0);
-            if mass > own_mass * 1e-6 {
-                source = vec4(node.position_mass.xyz
-                    + (node.position_mass.xyz - position) * (own_mass / mass), mass);
-            }
+    var node = root_index;
+    var top = 0u;
+    // Each deferred branch occupies one entry at its parent's depth.
+    var siblings: array<u32, 8>;
+    loop {
+        let first = node * 8u + 1u;
+        var opened = 0u;
+        for (var lane = 0u; lane < 8u; lane++) {
+            let child = tree[first + lane];
+            let delta = child.position_mass.xyz - position;
+            let dist = dot(delta, delta);
+            let open = child.radius * child.radius > OPENING_RATIO_SQUARED * dist;
+            let inv = inverseSqrt(dist + p.softening_squared);
+            force += delta * (select(child.position_mass.w, 0.0, open) * inv * inv * inv);
+            opened |= u32(open) << lane;
         }
-        if source.w > 0.0 {
-            let delta = source.xyz - position;
-            let distance_squared = dot(delta, delta);
-            // Use a tile's center of mass only when its extent is small
-            // compared with its distance from the point being evaluated.
-            if node.radius * node.radius > 0.36 * distance_squared {
-                index = 8u * index + 1u + firstTrailingBit(node.children);
-                continue;
+        if opened != 0u {
+            let next = firstTrailingBit(opened);
+            opened &= opened - 1u;
+            if opened != 0u {
+                siblings[top] = (node << 8u) | opened;
+                top++;
             }
-            let inv = inverseSqrt(distance_squared + p.softening_squared);
-            force += delta * (source.w * inv * inv * inv);
+            node = first + next;
+        } else {
+            if top == 0u { break; }
+            let pending = siblings[top - 1u];
+            let mask = pending & 255u;
+            let remaining = mask & (mask - 1u);
+            if remaining == 0u { top--; }
+            else { siblings[top - 1u] = (pending & ~255u) | remaining; }
+            node = (pending >> 8u) * 8u + 1u + firstTrailingBit(mask);
         }
-        index = node.next;
+    }
+    return force;
+}
+
+// Open the body's own branch at every level. All sibling subtrees use the
+// ordinary opening criterion. Only the body's own leaf needs mass subtraction.
+fn self_excluded_force(position: vec3<f32>, own_mass: f32) -> vec3<f32> {
+    let leaf = leaf_index(position);
+    var shift = 3u * firstLeadingBit(p.leaf_resolution);
+    var force = vec3(0.0);
+    var node = 0u;
+    while shift != 0u {
+        shift -= 3u;
+        let own_lane = (leaf >> shift) & 7u;
+        let first = 8u * node + 1u;
+        var siblings = tree[node].children & ~(1u << own_lane);
+        while siblings != 0u {
+            force += branch_force(first + firstTrailingBit(siblings), position);
+            siblings &= siblings - 1u;
+        }
+        node = first + own_lane;
+    }
+    let source = tree[node].position_mass;
+    let mass = source.w - own_mass;
+    if mass > own_mass * 1e-6 {
+        let center = source.xyz + (source.xyz - position) * (own_mass / mass);
+        let delta = center - position;
+        let inv = inverseSqrt(dot(delta, delta) + p.softening_squared);
+        force += delta * (mass * inv * inv * inv);
     }
     return force;
 }
@@ -202,14 +140,14 @@ fn sample_field(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= n * n * n { return; }
     let coord = vec3(id.x % n, (id.x / n) % n, id.x / (n * n));
     let position = vec3<f32>(coord) * p.cell_size + grid_origin();
-    field[id.x] = vec4(tree_force(position, 0.0), 0.0);
+    field[id.x] = vec4(branch_force(0u, position), 0.0);
 }
 
 fn interpolate_force(position: vec3<f32>) -> vec3<f32> {
     let coord = (position - grid_origin()) / p.cell_size;
     let last = f32(p.field_size - 1u);
     let edge = min(min(coord.x, coord.y), min(coord.z, last - max(max(coord.x, coord.y), coord.z)));
-    if edge <= 0.0 { return tree_force(position, 0.0); }
+    if edge <= 0.0 { return branch_force(0u, position); }
 
     let cell = vec3<u32>(floor(coord));
     let t = fract(coord);
@@ -219,31 +157,27 @@ fn interpolate_force(position: vec3<f32>) -> vec3<f32> {
     let d = mix(field[grid_index(cell + vec3(0u, 1u, 1u))].xyz, field[grid_index(cell + vec3(1u, 1u, 1u))].xyz, t.x);
     let interpolated = mix(mix(a, b, t.y), mix(c, d, t.y), t.z);
     if edge < 1.0 {
-        return mix(tree_force(position, 0.0), interpolated, smoothstep(0.0, 1.0, edge));
+        return mix(branch_force(0u, position), interpolated, smoothstep(0.0, 1.0, edge));
     }
     return interpolated;
 }
 
 @compute @workgroup_size(128)
 fn kick(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.body_count { return; }
-    let body = bodies[id.x];
-    var velocity = body.velocity_radius.xyz;
-    if body.position_mass.w > 0.0 {
-        var acceleration: vec3<f32>;
-        if body.velocity_radius.w <= 0.0 {
-            // A massive point source can pick up a self-force from interpolation.
-            acceleration = tree_force(body.position_mass.xyz, body.position_mass.w);
-        } else {
-            let center = tree[0].position_mass.xyz;
-            let offset = body.position_mass.xyz - center;
-            if dot(offset, offset) > p.star_retention_radius_squared {
-                paths[id.x] = Motion(vec4(body.position_mass.xyz, -body.position_mass.w), body.velocity_radius);
-                return;
-            }
-            acceleration = interpolate_force(body.position_mass.xyz);
+    if id.x >= atomicLoad(&bins.live) { return; }
+    let index = body_order[id.x];
+    let body = bodies[index];
+    var acceleration: vec3<f32>;
+    if body.velocity_radius.w <= 0.0 {
+        acceleration = self_excluded_force(body.position_mass.xyz, body.position_mass.w);
+    } else {
+        let offset = body.position_mass.xyz - tree[0].position_mass.xyz;
+        if dot(offset, offset) > p.star_retention_radius_squared {
+            paths[index] = Motion(vec4(body.position_mass.xyz, -body.position_mass.w), body.velocity_radius);
+            return;
         }
-        velocity += p.dt * acceleration;
+        acceleration = interpolate_force(body.position_mass.xyz);
     }
-    paths[id.x] = Motion(body.position_mass, vec4(velocity, body.velocity_radius.w));
+    let velocity = body.velocity_radius.xyz + p.dt * acceleration;
+    paths[index] = Motion(body.position_mass, vec4(velocity, body.velocity_radius.w));
 }

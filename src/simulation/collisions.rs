@@ -6,6 +6,8 @@ const SPARK_STRIDE: u32 = 1024;
 const FLASHES_PER_STEP: u32 = 512;
 // Keep each page alive for the full 0.22 s impact effect at 30 physics steps/s.
 const FLASH_PAGES: u32 = 8;
+// Matches the fixed prefix of Grid in collision_grid.wgsl.
+const COARSE_BUCKETS: u32 = 65_536;
 const INDEX_LIMIT: u32 = 1 << 20;
 const STATS_OFFSET: u64 = 20;
 
@@ -96,6 +98,9 @@ pub(super) struct Collisions {
     group: wgpu::BindGroup,
     begin: wgpu::ComputePipeline,
     bin: wgpu::ComputePipeline,
+    allocate: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+    bucket_groups: u32,
     find: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
     sparks: wgpu::ComputePipeline,
@@ -134,16 +139,19 @@ impl Collisions {
         let counters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Collision counters and live populations"),
             contents: bytemuck::cast_slice(&[
-                0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved,
+                0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved, 0,
             ]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
-        let buckets = storage("Swept collision grid buckets", u64::from(bucket_count) * 4, wgpu::BufferUsages::COPY_DST);
-        let links = storage("Collision grid links", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
+        let buckets = storage(
+            "Coarse occupancy and swept collision buckets", u64::from(COARSE_BUCKETS) * 4 + u64::from(bucket_count) * 8,
+            wgpu::BufferUsages::COPY_DST,
+        );
+        let entries = storage("Collision grid entries", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
         let choices = storage("First contact chosen by each body", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
         let vacant = storage("Reusable body slots", u64::from(capacity) * 4, wgpu::BufferUsages::empty());
         let lights = storage("Proximity sparks and collision flashes", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
-        let buffers = [&params, bodies, motion, &buckets, &links, &choices, &vacant, &counters, &lights];
+        let buffers = [&params, bodies, motion, &buckets, &entries, &choices, &vacant, &counters, &lights];
         let entries = std::array::from_fn::<_, 9, _>(|index| wgpu::BindGroupLayoutEntry {
             binding: index as u32,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -163,7 +171,8 @@ impl Collisions {
         });
         let module = body_shader(
             device, "Stellar collisions and jets", concat!(
-                include_str!("spin.wgsl"), "\n", include_str!("collisions.wgsl"), "\n", include_str!("jets.wgsl"),
+                include_str!("spin.wgsl"), "\n", include_str!("collisions.wgsl"), "\n",
+                include_str!("collision_grid.wgsl"), "\n", include_str!("jets.wgsl"),
             ),
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -174,6 +183,8 @@ impl Collisions {
         });
         Self {
             lights, light_count, probe_count, counters, buckets, group, body_groups: capacity.div_ceil(WORKGROUP),
+            allocate: pipeline("allocate_buckets"), scatter: pipeline("scatter_paths"),
+            bucket_groups: bucket_count.div_ceil(WORKGROUP),
             begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
             resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
         }
@@ -194,6 +205,10 @@ impl Collisions {
         pass.set_pipeline(&self.begin);
         pass.dispatch_workgroups(1, 1, 1);
         pass.set_pipeline(&self.bin);
+        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        pass.set_pipeline(&self.allocate);
+        pass.dispatch_workgroups(self.bucket_groups, 1, 1);
+        pass.set_pipeline(&self.scatter);
         pass.dispatch_workgroups(self.body_groups, 1, 1);
         pass.set_pipeline(&self.find);
         pass.dispatch_workgroups(self.body_groups, 1, 1);
