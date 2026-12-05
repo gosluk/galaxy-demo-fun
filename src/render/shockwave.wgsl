@@ -1,8 +1,10 @@
-// Radius in simulation units. Start at the flash, expand through the scene,
-// then fade before retiring the effect. The background sky is at infinity.
+// Visual radius only; ejecta and remnant physics use separate simulation rules.
+// Keep the expanding shell compact so explosions do not wash across the scene.
+const SUPERNOVA_VISUAL_SCALE: f32 = 0.25;
+
 fn shockwave_radius(life: f32) -> f32 {
     let age = 1.0 - life;
-    return 0.025 + age * (8.0 + 56.0 * age);
+    return SUPERNOVA_VISUAL_SCALE * (0.025 + age * (8.0 + 56.0 * age));
 }
 
 fn shockwave_vertex(vertex: u32, light: vec4<f32>) -> VertexOut {

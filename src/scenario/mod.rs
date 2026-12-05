@@ -63,9 +63,20 @@ impl Scenario {
                 return Err(format!("Invalid value for {} in {}", parameter.label, self.id));
             }
         }
+        if let Some(error) = self.startup_error(values) {
+            return Err(error.to_owned());
+        }
         let mut scene = (self.build)(values);
         scene.star_retention = self.retention();
         Ok(scene)
+    }
+
+    pub(crate) fn startup_error(&self, values: &[f64]) -> Option<&'static str> {
+        if self.id == hydrogen_cloud::SCENARIO.id {
+            hydrogen_cloud::startup_error(values)
+        } else {
+            None
+        }
     }
 }
 

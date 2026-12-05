@@ -192,6 +192,7 @@ impl Screen {
             }
             let hint = match field.spec.kind {
                 Kind::Choice(_) => "Use − / + to select".to_owned(),
+                Kind::Count if field.spec.max.is_infinite() => format!("{:.0}+ · whole numbers · no upper limit", field.spec.min),
                 Kind::Count => format!("{:.0}–{:.0} · whole numbers", field.spec.min, field.spec.max),
                 Kind::Number => format!("{} to {}", compact(field.spec.min), compact(field.spec.max)),
             };
@@ -208,8 +209,10 @@ impl Screen {
             self.wrapped(LEFT, 359, 620,
                 "The lifetime multiplier applies to all stars. Heavier stars still burn through their fuel more quickly.", 18.0);
             self.text(LEFT, 413, "Set magnetic strength to zero to turn off magnetic deflection.", 18.0, MUTED);
-            let note = format!("This scenario normally removes distant stars and gas beyond {} units.", form.scenario_radius());
-            self.text(LEFT, 446, &note, 18.0, MUTED);
+            self.wrapped(LEFT, 446, 620,
+                "Stars and gas beyond the deletion distance from the center of mass are removed. Editing the distance selects Custom distance.", 18.0);
+            let note = format!("Scenario default: {} units. Choose Keep all to disable deletion.", form.scenario_radius());
+            self.text(LEFT, 516, &note, 17.0, MUTED);
         }
     }
 

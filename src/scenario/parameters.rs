@@ -25,12 +25,18 @@ impl Parameter {
         Self { kind: Kind::Count, ..Self::number(label, default, min, max, step) }
     }
 
+    pub const fn unbounded_count(label: &'static str, default: f64, min: f64, step: f64) -> Self {
+        Self::count(label, default, min, f64::INFINITY, step)
+    }
+
     pub const fn choice(label: &'static str, default: f64, choices: &'static [&'static str]) -> Self {
         Self { kind: Kind::Choice(choices), ..Self::count(label, default, 0.0, (choices.len() - 1) as f64, 1.0) }
     }
 
     pub fn accepts(self, value: f64) -> bool {
-        (self.min..=self.max).contains(&value)
+        value.is_finite()
+            && (self.min..=self.max).contains(&value)
+            && (!matches!(self.kind, Kind::Count) || value < usize::MAX as f64)
             && (matches!(self.kind, Kind::Number) || value.fract() == 0.0)
     }
 

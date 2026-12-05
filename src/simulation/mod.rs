@@ -14,6 +14,8 @@ const DT: f64 = 1.0 / 30.0;
 const WORKGROUP: u32 = 128;
 pub(crate) const SOFTENING: f32 = 0.22;
 const SPARE_BODIES: usize = 32_768;
+// Exclusive initial-count limit, reserving slots for simulation-created bodies.
+pub(crate) const INITIAL_BODY_SLOT_LIMIT: usize = (1 << 20) - SPARE_BODIES;
 const GALACTIC_JET_SPARE_BODIES: usize = 98_304;
 const BODY_SHADER: &str = include_str!("body.wgsl");
 pub(crate) const SPIN_SHADER: &str = include_str!("spin.wgsl");

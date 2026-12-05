@@ -77,10 +77,10 @@ impl Form {
                 (10_000_f64).max(multiplier).min(f64::from(MAX_STAR_LIFETIME / DEFAULT_STAR_LIFETIME)), 0.25), multiplier),
             Field::new(Parameter::number("Magnetic strength", 1.0, 0.0, 8.0, 0.25),
                 f64::from(overrides.magnetic_strength.unwrap_or(1.0))),
-            Field::new(Parameter::choice("Distant objects", 0.0,
-                &["Scenario default", "Custom radius", "Keep all"]), mode),
-            Field::new(Parameter::number("Retention radius", 100.0, 30_f64.min(radius),
-                10_000_f64.max(radius), 10.0), radius),
+            Field::new(Parameter::choice("Distant-object removal", 0.0,
+                &["Scenario default", "Custom distance", "Keep all"]), mode),
+            Field::new(Parameter::number("Delete beyond (simulation units)", 100.0, 0.001_f64.min(radius),
+                1e18_f64.max(radius), 10.0), radius),
         ];
         Self { selected, tab: Tab::Scenario, page: 0, focus: None, drafts, shared }
     }
@@ -99,7 +99,7 @@ impl Form {
     pub fn fields(&self) -> &[Field] {
         match self.tab {
             Tab::Scenario => &self.drafts[self.selected],
-            Tab::Shared => &self.shared[..if self.custom_radius() { 4 } else { 3 }],
+            Tab::Shared => &self.shared,
             Tab::Shortcuts => &[],
         }
     }
@@ -112,8 +112,17 @@ impl Form {
         }
     }
 
-    fn custom_radius(&self) -> bool {
-        self.shared[RETENTION].value() == Some(1.0)
+    fn sync_scenario_radius(&mut self) {
+        if self.shared[RETENTION].value() == Some(0.0) {
+            let radius = self.scenario_radius();
+            self.shared[RADIUS].text = if radius.is_finite() { radius.to_string() } else { "100".into() };
+        }
+    }
+
+    fn use_custom_radius(&mut self, index: usize) {
+        if self.tab == Tab::Shared && index == RADIUS {
+            self.shared[RETENTION].text = "1".into();
+        }
     }
 
     pub fn page_count(&self) -> usize {
@@ -131,6 +140,7 @@ impl Form {
 
     pub fn select(&mut self, index: usize) {
         self.selected = index;
+        self.sync_scenario_radius();
         self.set_tab(Tab::Scenario);
     }
 
@@ -155,7 +165,7 @@ impl Form {
                 for field in &mut self.shared {
                     field.text = field.spec.default.to_string();
                 }
-                self.shared[RADIUS].text = self.scenario_radius().to_string();
+                self.sync_scenario_radius();
             }
             Tab::Shortcuts => {}
         }
@@ -186,16 +196,23 @@ impl Form {
     }
 
     pub fn step(&mut self, index: usize, direction: isize) {
+        self.use_custom_radius(index);
         let field = self.field_mut(index);
         let current = field.value().unwrap_or(field.spec.default);
         let delta = direction as f64 * field.spec.step;
         let rounded = ((current + delta) * 1e12).round() / 1e12;
         field.text = rounded.clamp(field.spec.min, field.spec.max).to_string();
+        if self.tab == Tab::Shared && index == RETENTION {
+            self.sync_scenario_radius();
+        }
         self.focus(index);
     }
 
     pub fn edit(&mut self, key: Key, ctrl: bool) {
         let Some(mut focus) = self.focus.take() else { return };
+        if numeric_character(key).is_some() || matches!(key, Key::Backspace | Key::Delete) {
+            self.use_custom_radius(focus.index);
+        }
         let field = self.field_mut(focus.index);
         if matches!(field.spec.kind, Kind::Choice(_)) {
             let index = focus.index;
@@ -219,7 +236,11 @@ impl Form {
         if let Some(field) = self.drafts[self.selected].iter().position(|f| f.value().is_none()) {
             return Some((Tab::Scenario, field, self.drafts[self.selected][field].spec.label));
         }
-        let shared_len = if self.custom_radius() { 4 } else { 3 };
+        let shared_len = if self.shared[RETENTION].value() == Some(1.0) { 4 } else { 3 };
+        let values: Vec<_> = self.drafts[self.selected].iter().map(|f| f.value().unwrap()).collect();
+        if let Some(error) = self.scenario().startup_error(&values) {
+            return Some((Tab::Scenario, 0, error));
+        }
         self.shared[..shared_len].iter().position(|f| f.value().is_none())
             .map(|field| (Tab::Shared, field, self.shared[field].spec.label))
     }
@@ -233,6 +254,9 @@ impl Form {
     }
 
     pub fn selection(&self) -> Option<Selection> {
+        if self.error().is_some() {
+            return None;
+        }
         let values = self.drafts[self.selected].iter().map(Field::value).collect::<Option<Vec<_>>>()?;
         let star_lifetime = self.shared[LIFETIME].value()? * f64::from(DEFAULT_STAR_LIFETIME);
         let magnetic_strength = self.shared[MAGNETIC].value()?;
@@ -344,6 +368,55 @@ mod tests {
         assert_eq!(form.fields()[count].value(), Some(1000.0));
         form.reset();
         assert_eq!(form.fields()[count].value(), Some(320_000.0));
+    }
+
+    #[test]
+    fn global_deletion_distance_follows_defaults_and_keeps_custom_edits() {
+        let mut form = form();
+        form.set_tab(Tab::Shared);
+        assert_eq!(form.fields().len(), 4);
+        assert_eq!(form.fields()[RADIUS].value(), Some(100.0));
+        assert_eq!(form.selection().unwrap().overrides.star_retention, None);
+
+        let triple = AVAILABLE.iter().position(|s| s.id == "triple-encounter").unwrap();
+        form.select(triple);
+        form.set_tab(Tab::Shared);
+        assert_eq!(form.fields()[RADIUS].value(), Some(300.0));
+        form.focus(RADIUS);
+        form.edit(Key::Key3, false);
+        assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(3.0)));
+        form.select(0);
+        form.set_tab(Tab::Shared);
+        assert_eq!(form.fields()[RADIUS].value(), Some(3.0));
+
+        form.focus(RADIUS);
+        form.edit(Key::Key0, false);
+        assert!(form.selection().is_none());
+        form.step(RETENTION, 1);
+        assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Unlimited));
+        form.reset();
+        assert_eq!(form.fields()[RADIUS].value(), Some(100.0));
+        assert_eq!(form.selection().unwrap().overrides.star_retention, None);
+        form.step(RADIUS, 1);
+        assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));
+    }
+
+    #[test]
+    fn cloud_count_is_unbounded_and_capacity_errors_keep_picker_open() {
+        let mut form = form();
+        let cloud = AVAILABLE.iter().position(|s| s.id == "hydrogen-cloud").unwrap();
+        form.select(cloud);
+        assert_eq!(form.fields()[0].spec.label, "Starting particles");
+        assert!(form.fields()[0].spec.max.is_infinite());
+        form.field_mut(0).text = "10000000".into();
+        assert_eq!(form.fields()[0].value(), Some(10_000_000.0));
+        assert!(form.selection().is_none());
+        assert!(form.error().unwrap().2.contains("GPU collision capacity"));
+        form.field_mut(0).text = "12345".into();
+        let selection = form.selection().unwrap();
+        assert_eq!(selection.scenario.initial_scene(&selection.values).unwrap().bodies.len(), 12_345);
+        form.reset();
+        assert_eq!(form.fields()[0].value(), Some(844_000.0));
     }
 
     #[test]

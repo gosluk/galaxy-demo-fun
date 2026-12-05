@@ -12,9 +12,7 @@ pub(super) static SCENARIO: Scenario = Scenario {
 };
 
 scenario_parameters! {
-    diffuse: usize = Parameter::count("Diffuse gas parcels", 524_000.0, 1000.0, 550_000.0, 10_000.0);
-    knots: usize = Parameter::count("Number of dense knots", 32.0, 0.0, 40.0, 1.0);
-    per_knot: usize = Parameter::count("Gas parcels per knot", 10_000.0, 100.0, 10_000.0, 500.0);
+    particles: usize = Parameter::unbounded_count("Starting particles", 844_000.0, 1.0, 10_000.0);
     mass: f32 = Parameter::number("Expected total cloud mass", 0.32768, 0.05, 0.60, 0.01);
     parcel_ratio: f32 = Parameter::number("Mean parcel mass (reference masses)", 0.02, 0.01, 0.04, 0.002);
     extent: f32 = Parameter::number("Initial cloud radius", 1.6, 1.0, 3.0, 0.1);
@@ -25,9 +23,23 @@ scenario_parameters! {
     settling: usize = Parameter::choice("Gas settling", 1.0, &["Off", "On"]);
 }
 
+// Preserve the original diffuse/dense mix without overflowing large counts.
+fn distribution(count: usize) -> (usize, usize, usize) {
+    let dense = count / 211 * 80 + count % 211 * 80 / 211;
+    (count - dense, dense, dense.min(32))
+}
+
+pub(super) fn startup_error(values: &[f64]) -> Option<&'static str> {
+    // Input has no configured maximum; packed GPU collision indices do.
+    // Check before allocating or sampling an unsupported cloud.
+    (values[0] >= crate::simulation::INITIAL_BODY_SLOT_LIMIT as f64)
+        .then_some("Starting particles exceeds GPU collision capacity")
+}
+
 fn build(values: &[f64]) -> InitialScene {
     let s = Settings::read(values);
-    let count = s.knots * s.per_knot + s.diffuse;
+    let count = s.particles;
+    let (diffuse, dense, knots) = distribution(count);
     let reference_mass = s.mass / (count as f32 * s.parcel_ratio);
     let mut scene = InitialScene::new(reference_mass, count);
     if s.settling != 0 {
@@ -36,7 +48,7 @@ fn build(values: &[f64]) -> InitialScene {
     let mut random = Random::new(0xa31c_7256);
     let reference_radius = scene.reference_radius();
 
-    for _ in 0..s.diffuse {
+    for _ in 0..diffuse {
         let radius = s.extent * random.unit().cbrt();
         let [x, y, z] = random.direction().map(|axis| axis * radius);
         let speed = 0.004 + 0.008 * random.unit();
@@ -45,14 +57,15 @@ fn build(values: &[f64]) -> InitialScene {
     }
 
     // Loose density knots give the cloud several places to collapse.
-    for _ in 0..s.knots {
+    for knot in 0..knots {
         let distance = (0.35 + random.unit().cbrt()) * (s.extent / 1.6);
         let [x, y, z] = random.direction().map(|axis| axis * distance);
         let center = [x, 0.72 * y, z];
         let drift_speed = 0.010 + 0.008 * random.unit();
         let drift = random.direction().map(|axis| axis * drift_speed);
         let extent = (0.08 + 0.09 * random.unit()) * (s.extent / 1.6);
-        for _ in 0..s.per_knot {
+        let per_knot = dense / knots + usize::from(knot < dense % knots);
+        for _ in 0..per_knot {
             let radius = extent * random.unit().cbrt();
             let offset = random.direction();
             let position = std::array::from_fn(|axis| center[axis] + offset[axis] * radius);
@@ -95,4 +108,46 @@ fn parcel(random: &mut Random, reference_mass: f32, reference_radius: f32, mean_
     body.spin = random.direction().map(|axis| axis * angular_momentum);
     body.appearance = [1.0, 0.86, 0.74, 1.5 + 1.5 * random.unit()];
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_count_derives_exact_populations_and_balances_knots() {
+        assert_eq!(distribution(844_000), (524_000, 320_000, 32));
+        for count in [1, 2, 3, 97, 1_003, 12_345, usize::MAX] {
+            let (diffuse, dense, knots) = distribution(count);
+            assert_eq!(diffuse + dense, count);
+            assert!(knots <= 32 && knots <= dense);
+            if knots != 0 {
+                let populations: Vec<_> = (0..knots)
+                    .map(|knot| dense / knots + usize::from(knot < dense % knots)).collect();
+                assert_eq!(populations.iter().sum::<usize>(), dense);
+                assert!(populations.iter().max().unwrap() - populations.iter().min().unwrap() <= 1);
+            }
+        }
+        for count in [1, 2, 97, 1_003] {
+            let mut values = SCENARIO.defaults();
+            values[0] = count as f64;
+            let scene = SCENARIO.initial_scene(&values).unwrap();
+            assert_eq!(scene.bodies.len(), count);
+            assert!(scene.bodies.iter().all(|b| b.kind == HYDROGEN_CLOUD
+                && b.position_mass.iter().all(|x| x.is_finite())
+                && b.velocity_radius.iter().all(|x| x.is_finite())));
+        }
+    }
+
+    #[test]
+    fn unbounded_input_validates_numbers_and_rejects_unsupported_launches_safely() {
+        let spec = PARAMETERS[0];
+        assert!(spec.accepts(10_000_000.0));
+        for value in [0.0, -1.0, 1.5, f64::INFINITY, f64::NAN, usize::MAX as f64] {
+            assert!(!spec.accepts(value));
+        }
+        let mut values = SCENARIO.defaults();
+        values[0] = 10_000_000.0;
+        assert!(SCENARIO.initial_scene(&values).err().unwrap().contains("GPU collision capacity"));
+    }
 }
