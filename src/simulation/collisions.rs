@@ -220,6 +220,7 @@ impl Collisions {
         let module = body_shader(
             device, "Stellar collisions and jets", concat!(
                 include_str!("spin.wgsl"), "\n", include_str!("magnetic_model.wgsl"), "\n", include_str!("collisions.wgsl"), "\n",
+                include_str!("stellar_fragments.wgsl"), "\n",
                 include_str!("collision_grid.wgsl"), "\n", include_str!("jets.wgsl"), "\n",
                 include_str!("stellar.wgsl"), "\n", include_str!("black_hole_burst.wgsl"),
             ),

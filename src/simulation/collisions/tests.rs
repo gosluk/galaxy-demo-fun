@@ -5,6 +5,7 @@ use bytemuck::{Pod, Zeroable};
 mod lifecycle;
 mod magnetic;
 mod motion;
+mod stellar_fragments;
 
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(async {
@@ -137,27 +138,17 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
     assert_eq!(merged[1].spin, [0.0; 3]);
     assert_eq!(light.iter().filter(|l| l[3] > 0.0).count(), 1);
 
-    let fast = [new_star(0.0, 0.0, 0.0, 1.0), new_star(0.01, 0.0, -0.6, 1.0), Body::zeroed()];
-    // The first step rejects a split for slots 0 and 1 and accepts it for slots 1 and 2.
-    let (no_split, _) = step(&device, &queue, &fast, rules, 1);
-    assert_conserved(&fast, &no_split, 2, rules.reference_mass);
-    assert!(no_split[0].position_mass[3] < fast[0].position_mass[3]);
-    let eligible = [fast[2], fast[0], fast[1]];
-    let (split, _) = step(&device, &queue, &eligible, rules, 1);
-    assert_conserved(&eligible, &split, 3, rules.reference_mass);
-    for a in 0..3 {
-        assert!(split[a].velocity_radius[3] > 0.0);
-        for b in a + 1..3 {
-            let d2: f32 = (0..3).map(|i| (split[a].position_mass[i] - split[b].position_mass[i]).powi(2)).sum();
-            let r = split[a].velocity_radius[3] + split[b].velocity_radius[3];
-            assert!(d2 > r * r, "spawned overlapping stars");
-        }
-    }
+    let fast = [new_star(0.0, 0.0, 0.0, 1.0), new_star(0.01, 0.0, -0.6, 1.0),
+        Body::zeroed(), Body::zeroed()];
+    let (split, light) = step(&device, &queue, &fast, rules, 1);
+    assert_conserved(&fast, &split, 4, rules.reference_mass);
+    assert!(split.iter().all(|b| b.kind == BURNING && b.position_mass[3] < fast[0].position_mass[3]));
+    assert_eq!(light.iter().filter(|l| l[3] > 0.0).count(), 1);
     let halo = Body::new([1.0, 0.0, 0.0], [0.0; 3], rules.reference_mass);
     let no_vacancy = [halo, fast[0], fast[1]];
     let (full, _) = step(&device, &queue, &no_vacancy, rules, 1);
     assert_conserved(&no_vacancy, &full, 3, rules.reference_mass);
-    assert!(full[1].position_mass[3] < no_vacancy[1].position_mass[3]);
+    assert!(full[1].velocity_radius[0] < full[2].velocity_radius[0]);
 
     let grazing = [new_star(-0.003, 0.00030, 0.24, 1.0), new_star(0.0, 0.0, 0.0, 1.25), Body::zeroed()];
     let (exchange, _) = step(&device, &queue, &grazing, rules, 1);
@@ -228,7 +219,7 @@ fn swept_grid_finds_contacts_across_tiers_tiles_and_workgroups() {
 }
 
 #[test]
-fn gpu_spin_changes_exchange_and_split_trajectories() {
+fn gpu_spin_changes_stellar_fragment_trajectories_with_and_without_extra_slots() {
     let Some((device, queue)) = gpu() else {
         eprintln!("Skipping spin collision GPU test without a graphics adapter");
         return;
@@ -236,24 +227,28 @@ fn gpu_spin_changes_exchange_and_split_trajectories() {
     let rules = StellarRules::new(2.7e-8);
     let a = star(rules, 0.0, 0.0, 0.0, 1.0);
     let b = star(rules, 0.01, 0.0, -0.6, 1.0);
-    let run = |direction: f32, split: bool| {
+    let run = |direction: f32, vacant: usize| {
         let mut a = a;
         a.spin[2] = direction * 0.02 * a.position_mass[3] * a.velocity_radius[3];
-        let vacant = Body::zeroed();
-        let input = if split { [vacant, a, b] } else { [a, b, vacant] };
+        let mut input = vec![a, b];
+        input.resize(2 + vacant, Body::zeroed());
         let (output, _) = step(&device, &queue, &input, rules, 1);
-        assert_conserved(&input, &output, if split { 3 } else { 2 }, rules.reference_mass);
+        assert_conserved(&input, &output, input.len(), rules.reference_mass);
         assert!(kinetic_energy(&output, false) <= kinetic_energy(&input, false));
         output
     };
-    for split in [false, true] {
-        let forward = run(1.0, split);
-        let reverse = run(-1.0, split);
-        let index = usize::from(split);
-        let a_sideways = forward[index].velocity_radius[1] - a.velocity_radius[1];
-        let b_sideways = reverse[index].velocity_radius[1] - a.velocity_radius[1];
-        assert!(a_sideways.abs() > 1e-5);
-        assert!((a_sideways + b_sideways).abs() < 1e-6, "{a_sideways} and {b_sideways}");
+    for vacant in [0, 2] {
+        let baseline = run(0.0, vacant);
+        let forward = run(1.0, vacant);
+        let reverse = run(-1.0, vacant);
+        let mut sideways = 0.0_f32;
+        for ((base, a), b) in baseline.iter().zip(forward).zip(reverse) {
+            let a_sideways = a.velocity_radius[1] - base.velocity_radius[1];
+            let b_sideways = b.velocity_radius[1] - base.velocity_radius[1];
+            sideways = sideways.max(a_sideways.abs());
+            assert!((a_sideways + b_sideways).abs() < 1e-6, "{a_sideways} and {b_sideways}");
+        }
+        assert!(sideways > 1e-5);
     }
 }
 

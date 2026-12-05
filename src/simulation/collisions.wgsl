@@ -253,10 +253,16 @@ fn product_slots(free: u32) -> u32 {
     return free - min(free, counters.burst_reserve);
 }
 
+fn claim_product_slots(requested: u32) -> vec2<u32> {
+    let first = atomicAdd(&counters.allocated, requested);
+    let available = product_slots(atomicLoad(&counters.free_count));
+    return vec2(first, min(requested, available - min(first, available)));
+}
+
 fn take_vacant_slot() -> u32 {
-    let slot = atomicAdd(&counters.allocated, 1u);
-    if slot >= product_slots(atomicLoad(&counters.free_count)) { return NO_CONTACT; }
-    return slots[slot].vacant;
+    let claim = claim_product_slots(1u);
+    if claim.y == 0u { return NO_CONTACT; }
+    return slots[claim.x].vacant;
 }
 
 fn clear_body(index: u32) {
@@ -384,16 +390,19 @@ fn mutual_escape_squared(impact: Impact) -> f32 {
 }
 
 fn resolve_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, bound: bool) -> u32 {
-    let over_limit = impact.masses.x + impact.masses.y > p.stellar_mass_limit;
-    if bound && !over_limit { return coalesce(first, second, impact); }
-
     let speed_squared = dot(impact.relative, impact.relative);
     let directness = clamp(-dot(impact.relative, impact.normal) * inverseSqrt(max(speed_squared, 1e-20)), 0.0, 1.0);
-    if (bound || directness >= 0.65) && third_star_roll(first, second) < THIRD_STAR_CHANCE {
-        let third = strip_stars(first, second, impact);
-        if third != NO_CONTACT { return third; }
-    }
+    let total = impact.masses.x + impact.masses.y;
     let donor = min(impact.masses.x, impact.masses.y);
+    // Keep small-particle accretion and gentle light encounters available for
+    // stellar growth. Massive pairs break up even when they meet slowly.
+    if donor >= 0.20 * p.reference_mass && (total >= 4.0 * p.reference_mass || (!bound && directness >= 0.65)) {
+        scatter_stars(first, second, impact, escape_speed);
+        return NO_CONTACT;
+    }
+    let over_limit = total > p.stellar_mass_limit;
+    if bound && !over_limit { return coalesce(first, second, impact); }
+
     let transfer = max(0.0, min(donor - p.minimum_mass, donor * mix(0.04, 0.18, directness)));
     let room = max(vec2(0.0), vec2(p.stellar_mass_limit) - impact.masses);
     let requested = select(-transfer, transfer, impact.masses.x <= impact.masses.y);

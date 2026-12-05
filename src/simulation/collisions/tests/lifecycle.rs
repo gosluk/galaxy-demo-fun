@@ -227,30 +227,34 @@ fn fuel_changes_radius_and_bursts_share_space_without_losing_mass() {
 
 #[test]
 fn ejecta_recombine_and_the_next_generation_burns() {
-    use crate::simulation::{InitialScene, Simulation};
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);
-    let mut scene = InitialScene::new(rules.reference_mass, 1);
-    // A heavier progenitor supplies enough hydrogen for its ejecta to clear the fusion threshold.
-    scene.bodies.push(dying(rules, 0., 7.5));
-    let sim = Simulation::new(&device, &queue, &scene, CollisionStats::initial(&scene.bodies));
-    let result = readback_buffer(&device, sim.bodies.size());
-    for _ in 0..8 {
-        let mut encoder = device.create_command_encoder(&Default::default());
-        for _ in 0..24 { sim.step(&mut encoder); }
-        queue.submit([encoder.finish()]);
-        device.poll(wgpu::Maintain::Wait);
-    }
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(&sim.bodies, 0, &result, 0, sim.bodies.size());
-    queue.submit([encoder.finish()]);
-    let out = readback::<Body>(&device, &result);
+    let mut input = vec![dying(rules, 0., 7.5)];
+    input.resize(65, Body::zeroed());
+    let (out, _) = step(&device, &queue, &input, rules, 0);
+    assert_conserved(&input, &out, 65, rules.reference_mass);
     assert_eq!(out[0].kind, NEUTRON);
-    let stars: Vec<_> = out.iter().filter(|b| b.kind == BURNING && b.position_mass[3] > 0.).collect();
-    assert!(stars.iter().any(|b| b.hydrogen > 0.98 && b.hydrogen < 1.0 && b.activity > 0.0),
-        "expected at least one newly ignited, hydrogen-burning star, got {stars:?}");
-    let total: f64 = out.iter().map(|b| f64::from(b.position_mass[3])).sum();
-    assert!((total / f64::from(scene.bodies[0].position_mass[3]) - 1.0).abs() < 2e-5);
+
+    // Arrange successive contacts between actual ejecta parcels. Which
+    // knots meet after a free explosion depends on GPU slot ordering.
+    let bring_to_rest = |mut cloud: Body, x: f32| {
+        assert_eq!((cloud.kind, cloud.hydrogen), (HYDROGEN_CLOUD, 1.0));
+        cloud.position_mass[..3].copy_from_slice(&[x, 0., 0.]);
+        cloud.velocity_radius[..3].fill(0.);
+        cloud
+    };
+    let clouds = [bring_to_rest(out[1], 0.), bring_to_rest(out[2], 0.0001)];
+    let (condensed, _) = step(&device, &queue, &clouds, rules, 1);
+    assert_conserved(&clouds, &condensed, 1, rules.reference_mass);
+    let young = condensed[0];
+    assert_eq!((young.kind, young.hydrogen, young.activity), (BURNING, 1.0, 0.0));
+
+    let accreting = [young, bring_to_rest(out[3], 0.0001)];
+    let (ignited, _) = step(&device, &queue, &accreting, rules, 1);
+    assert_conserved(&accreting, &ignited, 1, rules.reference_mass);
+    let star = ignited[0];
+    assert_eq!(star.kind, BURNING);
+    assert!(star.hydrogen > 0.98 && star.hydrogen < 1.0 && star.activity > 0.0);
 }
 
 #[test]
@@ -296,7 +300,7 @@ fn neutron_mergers_and_disruptions_preserve_product_types_and_momentum() {
 }
 
 #[test]
-fn over_limit_stars_exchange_or_split_while_a_legal_merger_stays_a_star() {
+fn gentle_light_mergers_still_form_stars_but_massive_contacts_break_up() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);
     let make_pair = |mass: f32| {
@@ -307,27 +311,20 @@ fn over_limit_stars_exchange_or_split_while_a_legal_merger_stays_a_star() {
         a.spin[0] = 1e-11;
         [a, b]
     };
-    let legal = make_pair(10.);
+    let legal = make_pair(1.);
     let (out, _) = step(&device, &queue, &legal, rules, 1);
     assert_conserved(&legal, &out, 1, rules.reference_mass);
     assert_eq!(out[0].kind, BURNING);
-    assert!((out[0].position_mass[3] / rules.stellar_mass_limit - 1.).abs() < 1e-6);
+    assert_eq!(out[0].position_mass[3], 2. * rules.reference_mass);
 
-    let heavy = make_pair(11.);
-    for (pair, survivors) in [
-        (vec![heavy[0], heavy[1], Body::zeroed()], 2), // Roll declines fragmentation.
-        (vec![Body::zeroed(), heavy[0], heavy[1]], 3), // Roll accepts fragmentation.
-        (vec![heavy[0], heavy[1]], 2),
-        (make_pair(20.).to_vec(), 2), // Full stars can still trade material and spin.
-    ] {
+    for mass in [3., 11., 20.] {
+        let pair = make_pair(mass);
         let (out, _) = step(&device, &queue, &pair, rules, 1);
-        assert_conserved(&pair, &out, survivors, rules.reference_mass);
-        assert!(out.iter().filter(|b| b.position_mass[3] > 0.).all(|b|
-            b.kind == BURNING && b.position_mass[3] <= rules.stellar_mass_limit + 1e-12));
-        assert!(out.iter().filter(|b| b.position_mass[3] > 0. && b.hydrogen > 0.48).any(|b| b.spin[0] > 0.));
-        if survivors == 2 {
-            assert!(out[0].hydrogen > pair[0].hydrogen && out[1].hydrogen < pair[1].hydrogen);
-        }
+        assert_conserved(&pair, &out, 2, rules.reference_mass);
+        assert!(out.iter().all(|b| b.kind == BURNING && b.position_mass[3] <= rules.stellar_mass_limit));
+        let fuel = 0.60 - rules.fuel_rate(mass * rules.reference_mass) / 30.;
+        assert!(out.iter().all(|b| (b.hydrogen - fuel).abs() < 1e-6));
+        assert!(out[0].velocity_radius[0] < -0.02 && out[1].velocity_radius[0] > 0.02);
     }
 }
 
