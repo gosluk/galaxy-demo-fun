@@ -10,7 +10,6 @@ const FLASH_PAGES: u32 = 8;
 const SHOCKWAVE_SLOTS: u32 = 16;
 // Matches the fixed prefix of Grid in collision_grid.wgsl.
 const COARSE_BUCKETS: u32 = 65_536;
-const INDEX_LIMIT: u32 = 1 << 20;
 const STATS_OFFSET: u64 = 20;
 
 #[repr(C)]
@@ -181,7 +180,7 @@ impl Collisions {
         rules: StellarRules,
         dt: f32,
     ) -> Self {
-        assert!(capacity < INDEX_LIMIT, "Collision indices are packed into 20 bits");
+        assert!((capacity as usize) < super::BODY_SLOT_LIMIT, "Body slots exceed packed collision capacity");
         let bucket_count = capacity.next_power_of_two();
         let probe_count = capacity.div_ceil(SPARK_STRIDE);
         let light_count = probe_count + FLASHES_PER_STEP * FLASH_PAGES + SHOCKWAVE_SLOTS;
@@ -240,9 +239,10 @@ impl Collisions {
                 binding: index as u32, resource: buffers[index].as_entire_binding(),
             }),
         });
+        let index_bits = format!("const INDEX_BITS = {}u;", super::COLLISION_INDEX_BITS);
         let module = body_shader(
             device, "Stellar collisions and jets", &[
-                super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("collisions.wgsl"),
+                &index_bits, super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("collisions.wgsl"),
                 include_str!("stellar_fragments.wgsl"), include_str!("stellar_impact_burst.wgsl"),
                 include_str!("collision_grid.wgsl"), include_str!("gas_settling.wgsl"), include_str!("jets.wgsl"),
                 include_str!("stellar.wgsl"), include_str!("black_hole_burst.wgsl"),

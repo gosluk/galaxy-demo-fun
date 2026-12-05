@@ -69,9 +69,20 @@ impl Renderer {
         }).await.ok_or("No compatible graphics adapter found")?;
         let info = adapter.get_info();
         eprintln!("Graphics adapter: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let mut limits = wgpu::Limits::default();
+        let body_bytes = scene.body_buffer_size();
+        let supported = adapter.limits();
+        let available_bytes = supported.max_buffer_size.min(u64::from(supported.max_storage_buffer_binding_size));
+        if body_bytes > available_bytes {
+            return Err(format!(
+                "This scene needs a {body_bytes}-byte GPU body buffer including spare slots, but {} supports at most {available_bytes} bytes per storage binding. Reduce the starting particle count or choose another GPU.",
+                info.name,
+            ).into());
+        }
+        limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.max(body_bytes as u32);
         let (device, queue) = device::request(&adapter, &wgpu::DeviceDescriptor {
             label: Some("Galaxy device"), required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
+            required_limits: limits,
         }).await?;
         let size = window.inner_size();
         let caps = surface.get_capabilities(&adapter);

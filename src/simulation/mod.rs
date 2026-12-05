@@ -14,8 +14,10 @@ const DT: f64 = 1.0 / 30.0;
 const WORKGROUP: u32 = 128;
 pub(crate) const SOFTENING: f32 = 0.22;
 const SPARE_BODIES: usize = 32_768;
+const COLLISION_INDEX_BITS: u32 = 21;
+const BODY_SLOT_LIMIT: usize = 1 << COLLISION_INDEX_BITS;
 // Exclusive initial-count limit, reserving slots for simulation-created bodies.
-pub(crate) const INITIAL_BODY_SLOT_LIMIT: usize = (1 << 20) - SPARE_BODIES;
+pub(crate) const INITIAL_BODY_SLOT_LIMIT: usize = BODY_SLOT_LIMIT - SPARE_BODIES;
 const GALACTIC_JET_SPARE_BODIES: usize = 98_304;
 const BODY_SHADER: &str = include_str!("body.wgsl");
 pub(crate) const SPIN_SHADER: &str = include_str!("spin.wgsl");
@@ -96,6 +98,18 @@ impl InitialScene {
         }
     }
 
+    fn body_slot_count(&self) -> usize {
+        let spare_bodies = match self.stellar_rules.jet_profile {
+            JetProfile::Galactic => GALACTIC_JET_SPARE_BODIES,
+            _ => SPARE_BODIES,
+        };
+        self.bodies.len() + spare_bodies
+    }
+
+    pub(crate) fn body_buffer_size(&self) -> u64 {
+        self.body_slot_count() as u64 * std::mem::size_of::<Body>() as u64
+    }
+
     pub fn ignite(&self, star: &mut Body, hydrogen: f32) {
         self.stellar_rules.ignite(star, hydrogen);
     }
@@ -171,11 +185,7 @@ impl Simulation {
         device: &wgpu::Device, queue: &wgpu::Queue, scene: &InitialScene, initial_stats: CollisionStats,
     ) -> Self {
         let mut initial = scene.bodies.clone();
-        let spare_bodies = match scene.stellar_rules.jet_profile {
-            JetProfile::Galactic => GALACTIC_JET_SPARE_BODIES,
-            _ => SPARE_BODIES,
-        };
-        initial.resize(initial.len() + spare_bodies, bytemuck::Zeroable::zeroed());
+        initial.resize(scene.body_slot_count(), bytemuck::Zeroable::zeroed());
         Self::from_body_slots(device, queue, scene, initial_stats, &initial)
     }
 

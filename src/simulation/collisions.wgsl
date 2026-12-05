@@ -70,12 +70,12 @@ struct SlotLists { vacant: u32, queued: u32 }
 @group(0) @binding(7) var<storage, read_write> counters: Counters;
 @group(0) @binding(8) var<storage, read_write> lights: array<vec4<f32>>;
 
-const INDEX_BITS = 20u;
 const INDEX_MASK = (1u << INDEX_BITS) - 1u;
 const NO_CONTACT = 0xffffffffu;
 const FLYBY_BIT = 0x80000000u;
 const CAPTURE_BIT = 0x40000000u;
-const RANK_MAX = 1023.0;
+// The highest two bits encode category. The remaining bits above the slot encode rank.
+const RANK_MAX = f32((CAPTURE_BIT >> INDEX_BITS) - 1u);
 const BASE_CELL = 0.008;
 const FLYBY_RANGE = 2.5;
 const FLYBY_STRENGTH = 0.12;

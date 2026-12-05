@@ -4,7 +4,7 @@ use crate::simulation::{Body, InitialScene, HYDROGEN_CLOUD};
 pub(super) static SCENARIO: Scenario = Scenario {
     id: "hydrogen-cloud",
     description: "A rotating hydrogen cloud cools as it collapses and forms stars in dense pockets of gas.",
-    options: "",
+    options: "[--particles <count>] (default: 844000)",
     camera_distance: 4.2,
     parameters: PARAMETERS,
     retention_radius: None,
@@ -12,7 +12,7 @@ pub(super) static SCENARIO: Scenario = Scenario {
 };
 
 scenario_parameters! {
-    particles: usize = Parameter::unbounded_count("Starting particles", 844_000.0, 1.0, 10_000.0);
+    particles: usize = Parameter::unbounded_count("Starting particles", 844_000.0, 1.0, 10_000.0).flag("--particles");
     mass: f32 = Parameter::number("Expected total cloud mass", 0.32768, 0.05, 0.60, 0.01);
     parcel_ratio: f32 = Parameter::number("Mean parcel mass (reference masses)", 0.02, 0.01, 0.04, 0.002);
     extent: f32 = Parameter::number("Initial cloud radius", 1.6, 1.0, 3.0, 0.1);
@@ -146,7 +146,13 @@ mod tests {
         for value in [0.0, -1.0, 1.5, f64::INFINITY, f64::NAN, usize::MAX as f64] {
             assert!(!spec.accepts(value));
         }
-        let mut values = SCENARIO.defaults();
+        let mut values = SCENARIO.launch_values(&["--particles".into(), "2000000".into()]).unwrap();
+        assert_eq!(values[0], 2_000_000.0);
+        assert!(startup_error(&values).is_none());
+        for count in [crate::simulation::INITIAL_BODY_SLOT_LIMIT - 1, crate::simulation::INITIAL_BODY_SLOT_LIMIT] {
+            values[0] = count as f64;
+            assert_eq!(startup_error(&values).is_some(), count == crate::simulation::INITIAL_BODY_SLOT_LIMIT);
+        }
         values[0] = 10_000_000.0;
         assert!(SCENARIO.initial_scene(&values).err().unwrap().contains("GPU collision capacity"));
     }
