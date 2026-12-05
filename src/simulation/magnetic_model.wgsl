@@ -14,20 +14,25 @@ fn stellar_moment(body: Body) -> vec3<f32> {
     return spin_axis(body) * spin_fraction(body, body.base_radius);
 }
 
+fn black_hole_spin_fraction(body: Body) -> f32 {
+    let limit = black_hole_spin_limit(body.position_mass.w, body.base_radius);
+    return min(1.0, length(body.spin) / max(limit, 1e-30));
+}
+
 fn compact_field_strength(body: Body) -> f32 {
     if body.kind == NEUTRON {
         let rotation = spin_fraction(body, body.base_radius);
         return 12.0 * (0.45 + 0.55 * rotation) * (1.0 + 3.0 * body.activity);
     }
     if body.kind == BLACK_HOLE && body.activity > 0.0 {
-        let rotation = spin_fraction(body, abs(body.velocity_radius.w));
+        let rotation = black_hole_spin_fraction(body);
         return 10.0 * body.activity * (0.25 + 0.75 * rotation);
     }
     return 0.0;
 }
 
 fn black_hole_field_twist(body: Body) -> f32 {
-    return 0.65 * spin_fraction(body, abs(body.velocity_radius.w));
+    return 0.65 * black_hole_spin_fraction(body);
 }
 
 fn dipole_field(axis: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {

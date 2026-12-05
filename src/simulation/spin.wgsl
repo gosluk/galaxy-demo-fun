@@ -19,6 +19,12 @@ fn breakup_angular_momentum(mass: f32, radius: f32) -> f32 {
     return 0.4 * mass * sqrt(mass * radius);
 }
 
+fn black_hole_spin_limit(mass: f32, horizon: f32) -> f32 {
+    // Kerr angular-momentum limit in the model units (G = 1), expressed
+    // using the nonrotating horizon R = 2M/c².
+    return mass * sqrt(0.5 * mass * horizon);
+}
+
 fn surface_motion(spin: vec3<f32>, arm: f32, inertia: f32, speed_limit: f32) -> vec3<f32> {
     // Limit the effective contact speed before dividing by a tiny inertia.
     // Keep the stored angular momentum for the conservation calculation.

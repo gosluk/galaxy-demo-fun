@@ -43,7 +43,8 @@ fn spin_arrow(vertex: u32, body: Body, start: vec3<f32>) -> OverlayVertex {
     if magnitude <= 1e-30 { return HIDDEN_OVERLAY; }
     var radius = abs(body.velocity_radius.w);
     if body.kind == NEUTRON { radius = body.base_radius; }
-    let breakup = breakup_angular_momentum(body.position_mass.w, radius);
+    var breakup = breakup_angular_momentum(body.position_mass.w, radius);
+    if body.kind == BLACK_HOLE { breakup = black_hole_spin_limit(body.position_mass.w, body.base_radius); }
     let strength = log2(1.0 + magnitude / max(breakup, 1e-30));
     let arm = 0.09 * strength / (1.0 + strength);
     return vector_arrow(

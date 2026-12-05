@@ -9,7 +9,8 @@ pub(super) fn spinning_hole(scene: &InitialScene, orbit: State, mass: f32, axis:
     hole.base_radius = scene.horizon_radius(mass);
     // Built-in jetting systems start with a supply of magnetized plasma.
     hole.activity = 0.8;
-    let magnitude = 0.45 * (0.4 * mass * radius) * (mass / radius).sqrt();
+    // Match black_hole_spin_limit so seeded holes have 45% of the spin limit.
+    let magnitude = 0.45 * mass * (0.5 * mass * hole.base_radius).sqrt();
     let [x, y, z] = axis;
     let scale = magnitude / x.hypot(y).hypot(z);
     hole.spin = [x * scale, y * scale, z * scale];

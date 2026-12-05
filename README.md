@@ -11,9 +11,9 @@ cargo run --release -- --scenario base --impact 0.85
 cargo run --release -- --scenario base --star-lifetime 7200
 ```
 
-Choose a scenario at launch with `--scenario <name>`. With no selection, the app loads `base`. Run `--list-scenarios` to see available scenarios or `--help` for their launch options.
+Choose a scenario at launch with `--scenario <name>`. Without that flag, a startup window opens with `base` preselected and a reference for the simulation controls. Pick a scenario and click **OK** or press **Enter**. Use the arrow keys to move through the list and **Escape** to quit. Run `--list-scenarios` to see available scenarios or `--help` for their launch options.
 
-The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only. `--impact` can also be used on its own to configure the default scenario.
+The `base` encounter uses an impact setting of 0.23 by default. Values from 0 to 1 change the initial sideways velocity, from nearly head-on to a more glancing encounter. The setting affects the initial orbit only. If you pass `--impact` without `--scenario`, choose `base` in the picker to use it.
 
 | Scenario | Starting setup |
 | --- | --- |
@@ -48,7 +48,7 @@ The three per-object overlays start off and can be toggled independently.
 | Key | Overlay |
 | --- | --- |
 | `F1` | Cyan velocity arrows. Each shaft shows how far the body would move in 0.15 simulated seconds at its current velocity. Dark matter arrows are faint. |
-| `F2` | Amber spin arrows. Each points along the body's spin axis and grows with angular momentum relative to its breakup value, using a compressed scale. |
+| `F2` | Amber spin arrows. Each points along the body's spin axis and grows with angular momentum relative to its reference spin limit, using a compressed scale. |
 | `F3` | Violet dipole loops. Their size and brightness show relative magnetic strength. They include the modeled twist around active black holes and follow `--magnetic-strength`. |
 
 ## The stellar cycle
@@ -61,7 +61,7 @@ Use `--star-lifetime <seconds>` with any scenario to set the lifetime of a fresh
 
 At or below 0.20 reference masses, ordinary stars retain their fuel until they gain enough mass to burn. Hydrogen star particles emitted by jets or a black-hole burst retain their fuel even after merging with gas or other particles. If an ordinary burning star absorbs them, their hydrogen contributes to its fuel.
 
-At exhaustion the core keeps 28% of the mass and can spin up as it contracts. Its surface rotation is limited to the model's breakup speed. The ejecta carry the remaining angular momentum in their motion and spin. A core below 2.4 reference masses becomes a neutron star. A heavier core becomes a black hole. The rest bursts out in moving knots of **pure hydrogen**, even though the star has just burned its fuel. This deliberate recycling rule and the accelerated lifetimes are for play. Real supernovae eject a mixture of elements, and most low-mass stars take a different evolutionary path.
+At exhaustion the core keeps 52% of the star’s mass and ejects 48% as up to 2,048 ionized hydrogen parcels. Balanced ejection leaves the core on the parent’s trajectory. A core below 2.4 reference masses becomes a neutron star. A heavier core becomes a black hole. The core contracts and can rotate rapidly, retaining the parent’s angular momentum up to the model’s compact-object spin limit. The ejecta carry the rest in their motion and spin. Ionized ejecta supply a strong initial magnetic field around a newborn spinning black hole. The field fades as the plasma disperses. The pure-hydrogen ejecta and accelerated lifetimes are deliberate simplifications for the simulation.
 
 A fully resolved explosion releases 2,048 gravitating gas parcels. Simultaneous explosions share the available GPU body slots. Under pressure, fewer, heavier parcels carry the same mass. An exhausted star keeps its mass and retries if the pool is full. Touching gas parcels stick, and a cloud that collects 0.08 reference masses condenses into a star. It begins burning above 0.20 reference masses. Gravity and encounters determine how much gas gathers, escapes, or feeds a compact remnant.
 

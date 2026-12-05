@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 ab_glyph = "0.2"
+minifb = "0.28"
 wgpu = "0.19"
 winit = "0.29"
 pollster = "0.3"

@@ -3,6 +3,8 @@ struct Material { kind: u32, hydrogen: f32, particle: bool, field_state: f32 }
 
 const FRESH_HYDROGEN = 0.72;
 const PARCELS_PER_BURST = 2048u;
+const MIN_EJECTA_PARCELS = 2u;
+const SUPERNOVA_CORE_FRACTION = 0.52;
 const IGNITION_MASS_RATIO = 0.08;
 
 fn material(body: Body) -> Material {
@@ -131,7 +133,7 @@ fn sphere_direction(seed: u32) -> vec3<f32> {
 
 // Antipodal pairs cancel their momenta. An odd final triple forms an equilateral fan.
 fn ejecta_ray(i: u32, count: u32, seed: u32) -> vec4<f32> {
-    if count >= 3u && count % 2u == 1u && i >= count - 3u {
+    if count % 2u == 1u && i >= count - 3u {
         let axis = sphere_direction(seed);
         let helper = select(vec3(1., 0., 0.), vec3(0., 1., 0.), abs(axis.x) > 0.75);
         let side = normalize(cross(axis, helper));
@@ -139,10 +141,12 @@ fn ejecta_ray(i: u32, count: u32, seed: u32) -> vec4<f32> {
         return vec4(axis * cos(angle) + side * sin(angle), 1.0);
     }
     let pair = i / 2u;
-    // Correlated directions make knots of cool gas that can accrete locally.
+    // Some rays seed knots for later accretion. Spread the rest over the shell
+    // so a full burst does not spawn all of its gas in a few overlapping clumps.
     let knot = sphere_direction(seed ^ ((pair % 4u) * 0x63d83595u));
     let noise = seed ^ (pair * 0xd1b54a35u);
-    let direction = normalize(knot + 0.045 * sphere_direction(noise ^ 0x94d049bbu));
+    let spread = sphere_direction(noise ^ 0x94d049bbu);
+    let direction = select(spread, normalize(knot + 0.35 * spread), pair % 4u == 0u);
     return vec4(select(direction, -direction, i % 2u == 1u), 0.97 + 0.06 * random_unit(noise));
 }
 
@@ -158,7 +162,7 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
         let requested_holes = atomicLoad(&counters.bursting_holes);
         let holes = min(requested_holes, (free - used) / EXTRA_BURST_SLOTS);
         let available = select(0u, free - used - holes * EXTRA_BURST_SLOTS, holes == requested_holes);
-        burst_budget = vec4(used, available, min(atomicLoad(&counters.exhausted), available), holes);
+        burst_budget = vec4(used, available, min(atomicLoad(&counters.exhausted), available / MIN_EJECTA_PARCELS), holes);
     }
     let budget = workgroupUniformLoad(&burst_budget);
     for (var e = group.x; e < budget.w; e += groups.x) {
@@ -179,23 +183,30 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
         workgroupBarrier();
         let star = progenitor;
         let mass = star.position_mass.w;
-        let core = 0.28 * mass;
+        let core = SUPERNOVA_CORE_FRACTION * mass;
         let ejecta = mass - core;
         let parcel = ejecta / f32(count);
         let seed = (parent * 0x9e3779b9u) ^ counters.step_index;
         let size = max(32.0 * p.reference_radius, 3.0 * star.velocity_radius.w);
-        let speed = max(0.004, sqrt(2.0 * mass / p.gravity_softening));
+        // The collapse supplies the kick. Use the softened potential at launch
+        // and the progenitor mass so the ejecta can escape the remnant.
+        let speed = max(0.004, sqrt(2.0 * mass / length(vec2(size, p.gravity_softening))));
         let center = star.position_mass.xyz;
         let velocity = star.velocity_radius.xyz;
-        let mat = compact_product(core);
+        var mat = compact_product(core);
         let core_radius = physical_base(core, mat.kind);
-        let core_spin = limited_vector(star.spin, breakup_angular_momentum(core, core_radius));
+        var spin_limit = breakup_angular_momentum(core, core_radius);
+        if mat.kind == BLACK_HOLE {
+            spin_limit = black_hole_spin_limit(core, core_radius);
+            // Ionized debris powers the initial field. The supply saturates
+            // with ejecta mass and decays through the normal black-hole path.
+            mat.field_state = 1.0 - exp(-ejecta / p.reference_mass);
+        }
+        let core_spin = limited_vector(star.spin, spin_limit);
         let parcel_spin = (star.spin - core_spin) / f32(count);
         if lane == 0u {
-            var recoil = vec3(0.);
-            if count == 1u { let ray = ejecta_ray(0u, count, seed); recoil = ray.xyz * ray.w * (ejecta / mass); }
-            bodies[parent] = remnant(center - size * recoil, velocity - speed * recoil,
-                core, vec4(0.), core_spin, mat);
+            // Paired rays and the optional final triple have zero net kick.
+            bodies[parent] = remnant(center, velocity, core, vec4(0.), core_spin, mat);
             atomicSub(&counters.stars, 1u);
             if mat.kind == NEUTRON { atomicAdd(&counters.neutron_stars, 1u); }
             else { atomicAdd(&counters.black_holes, 1u); }
@@ -204,12 +215,12 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
         }
         for (var i = lane; i < count; i += 128u) {
             let ray = ejecta_ray(i, count, seed);
-            let displacement = ray.xyz * ray.w * select(1.0, core / mass, count == 1u);
+            let displacement = ray.xyz * ray.w;
             let lever = size * displacement;
             var turn = vec3(0.);
             // Opposite rays can carry orbital angular momentum with zero
             // net kick. The lone parcel or last three rays remain radial.
-            if i < count - select(0u, min(3u, count), count % 2u == 1u) {
+            if i < count - select(0u, 3u, count % 2u == 1u) {
                 turn = limited_vector(cross(parcel_spin, lever) / (parcel * dot(lever, lever)), 0.5 * speed);
             }
             let intrinsic = parcel_spin - parcel * cross(lever, turn);

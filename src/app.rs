@@ -1,5 +1,6 @@
 mod frame_pacing;
 mod launch;
+mod scenario_picker;
 
 use crate::{camera::Camera, render::Renderer, simulation::{InitialScene, Playback}};
 use frame_pacing::{FramePacing, GpuPacing};
@@ -272,6 +273,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
         Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength } => {
+            let scenario = match scenario {
+                Some(scenario) => scenario,
+                None => match scenario_picker::choose()? {
+                    Some(scenario) => scenario,
+                    None => return Ok(()),
+                },
+            };
             #[cfg(target_os = "linux")]
             lower_cpu_priority();
             let mut scene = (scenario.initialize)(&options)?;

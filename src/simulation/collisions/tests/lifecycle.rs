@@ -143,7 +143,7 @@ fn gpu_uses_the_lifetime_for_new_stars_and_keeps_particles_out_of_supernovae() {
     small.hydrogen = 0.;
     let mut particle = dying(rules, 2., 6.);
     particle.activity = -1.;
-    let input = [cloud, small, particle, dying(rules, 3., 2.), Body::zeroed()];
+    let input = [cloud, small, particle, dying(rules, 3., 2.), Body::zeroed(), Body::zeroed()];
     let (out, _) = step(&device, &queue, &input, rules, 0);
     assert_eq!((out[0].kind, out[1].kind, out[2].kind, out[3].kind), (BURNING, BURNING, BURNING, NEUTRON));
     assert!((out[0].activity / rules.fuel_rate(cloud.position_mass[3]) - 1.).abs() < 1e-6);
@@ -206,13 +206,14 @@ fn fuel_changes_radius_and_bursts_share_space_without_losing_mass() {
     assert!(burned[0].velocity_radius[3] > aged.velocity_radius[3]);
     assert_eq!(burned[0].position_mass[3], aged.position_mass[3]);
 
-    for spare in [0, 1, 5, 4096] {
+    for spare in [0, 1, 2, 3, 5, 4096] {
         let mut stars = vec![dying(rules, -0.05, 1.0), dying(rules, 0.05, 10.0)];
         stars.resize(2 + spare, Body::zeroed());
         let (out, _) = step(&device, &queue, &stars, rules, 0);
-        assert_conserved(&stars, &out, 2 + spare, rules.reference_mass);
-        assert!(out[2..].iter().all(|b| b.kind == HYDROGEN_CLOUD && b.hydrogen == 1.0));
-        if spare >= 2 {
+        let used = if spare >= 2 { spare } else { 0 };
+        assert_conserved(&stars, &out, 2 + used, rules.reference_mass);
+        assert!(out[2..2 + used].iter().all(|b| b.kind == HYDROGEN_CLOUD && b.hydrogen == 1.0));
+        if spare >= 4 {
             assert_eq!((out[0].kind, out[1].kind), (NEUTRON, BLACK_HOLE));
             assert!(out[..2].iter().all(|b| b.base_radius < 0.001 * rules.reference_radius));
             for (parent, negative) in [(0, true), (1, false)] {
@@ -220,7 +221,7 @@ fn fuel_changes_radius_and_bursts_share_space_without_losing_mass() {
                 assert!((spare/2..=spare.div_ceil(2)).contains(&count), "parent {parent}, {count} parcels");
             }
         } else {
-            assert_eq!(out[..2].iter().filter(|b| b.kind == BURNING && b.hydrogen == 0.).count(), 2 - spare);
+            assert_eq!(out[..2].iter().filter(|b| b.kind == BURNING && b.hydrogen == 0.).count(), 2 - usize::from(spare >= 2));
         }
     }
 }
@@ -229,10 +230,10 @@ fn fuel_changes_radius_and_bursts_share_space_without_losing_mass() {
 fn ejecta_recombine_and_the_next_generation_burns() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);
-    let mut input = vec![dying(rules, 0., 7.5)];
-    input.resize(65, Body::zeroed());
+    let mut input = vec![dying(rules, 0., 4.)];
+    input.resize(27, Body::zeroed());
     let (out, _) = step(&device, &queue, &input, rules, 0);
-    assert_conserved(&input, &out, 65, rules.reference_mass);
+    assert_conserved(&input, &out, 27, rules.reference_mass);
     assert_eq!(out[0].kind, NEUTRON);
 
     // Arrange successive contacts between actual ejecta parcels. Which

@@ -35,7 +35,7 @@ fn collapse_sends_excess_angular_momentum_into_ejecta() {
     let mut parent = star(rules, 0.04, -0.05, 0.12, 2.);
     rules.ignite(&mut parent, 0.);
     parent.spin[2] = 0.10 * parent.position_mass[3] * parent.velocity_radius[3];
-    for parcels in [1, 3, 17, 2048] {
+    for parcels in [2, 3, 17, 2048] {
         let mut input = vec![parent];
         input.resize(1 + parcels, Body::zeroed());
         let (out, _) = step(&device, &queue, &input, rules, 0);
@@ -55,6 +55,39 @@ fn collapse_sends_excess_angular_momentum_into_ejecta() {
             assert!(orbital > 0.02 * parent.spin[2], "{parcels} parcels carried {orbital} in their orbits");
         }
     }
+}
+
+#[test]
+fn massive_supernova_leaves_a_spinning_black_hole_on_the_parent_trajectory() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(0.0025);
+    let mut parent = star(rules, 0.4, -0.1, 0.12, 17.6);
+    rules.ignite(&mut parent, 0.);
+    let mass = parent.position_mass[3];
+    parent.spin[2] = 0.25 * 0.4 * mass * (mass * parent.base_radius).sqrt();
+    let mut input = vec![parent];
+    input.resize(2049, Body::zeroed());
+
+    let (out, flashes) = step(&device, &queue, &input, rules, 0);
+    assert_conserved(&input, &out, input.len(), rules.reference_mass);
+    assert_eq!(flashes.iter().filter(|f| f[3] > 0.).count(), 1);
+    let center = std::array::from_fn::<_, 3, _>(|axis| {
+        parent.position_mass[axis] + parent.velocity_radius[axis] / 30.
+    });
+    let hole = out[0];
+    assert_eq!(hole.kind, BLACK_HOLE);
+    assert_eq!(hole.position_mass[..3], center);
+    assert_eq!(hole.velocity_radius[..3], parent.velocity_radius[..3]);
+    let core = hole.position_mass[3];
+    assert!((core / mass - 0.52).abs() < 1e-6);
+    let spin_limit = core * (0.5 * core * hole.base_radius).sqrt();
+    assert_eq!(hole.spin[..2], [0., 0.]);
+    assert!((hole.spin[2] / spin_limit - 1.).abs() < 1e-6);
+    assert!(hole.activity > 0.99 && hole.activity <= 1.0);
+    assert!(out[1..].iter().all(|parcel| {
+        parcel.kind == HYDROGEN_CLOUD && parcel.activity == 1.0
+            && (parcel.position_mass[3] * 2048. / mass - 0.48).abs() < 1e-6
+    }));
 }
 
 #[test]

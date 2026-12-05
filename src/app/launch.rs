@@ -5,7 +5,7 @@ pub(super) enum Launch {
     Help,
     ListScenarios,
     Run {
-        scenario: &'static Scenario,
+        scenario: Option<&'static Scenario>,
         options: Vec<String>,
         star_retention: Option<StarRetention>,
         star_lifetime: Option<f32>,
@@ -78,7 +78,7 @@ impl Launch {
         }
 
         Ok(Self::Run {
-            scenario: scenario.unwrap_or(DEFAULT),
+            scenario,
             options,
             star_retention,
             star_lifetime,
@@ -111,7 +111,8 @@ pub(super) fn print_help() {
     println!("              [--magnetic-strength <0..8>] [scenario options]");
     println!("       galaxy --list-scenarios");
     println!("       galaxy --help");
-    println!("\n--retention-radius overrides the scenario's star-removal distance from the center of mass.");
+    println!("\nOmit --scenario to choose a scenario in the startup window.");
+    println!("--retention-radius overrides the scenario's star-removal distance from the center of mass.");
     println!("--star-lifetime sets how many simulated seconds a fresh reference-mass star lives (default {DEFAULT_STAR_LIFETIME}).");
     println!("--magnetic-strength scales magnetic deflection (default 1, use 0 to disable).");
     println!("\nScenario options:");
@@ -143,16 +144,16 @@ mod tests {
 
     #[test]
     fn implicit_and_explicit_base_preserve_encounter_options() {
-        let cases: &[&[&str]] = &[
-            &["--impact", "0.85"],
-            &["--scenario", "base", "--impact", "0.85"],
-            &["--impact", "0.85", "--scenario", "base"],
+        let cases: &[(&[&str], Option<&str>)] = &[
+            (&["--impact", "0.85"], None),
+            (&["--scenario", "base", "--impact", "0.85"], Some("base")),
+            (&["--impact", "0.85", "--scenario", "base"], Some("base")),
         ];
-        for args in cases {
+        for (args, selected) in cases {
             let Launch::Run { scenario, options, star_retention, star_lifetime, .. } = parse(args).unwrap() else {
                 panic!("Expected a scenario launch");
             };
-            assert_eq!(scenario.id, "base");
+            assert_eq!(scenario.map(|scenario| scenario.id), *selected);
             assert_eq!(options, ["--impact", "0.85"]);
             assert_eq!(star_retention, None);
             assert_eq!(star_lifetime, None);
@@ -210,7 +211,7 @@ mod tests {
         let Launch::Run { scenario, options, magnetic_strength, .. } = parse(&args).unwrap() else {
             panic!("Expected a scenario launch");
         };
-        assert_eq!(scenario.id, "magnetar-ejecta");
+        assert_eq!(scenario.unwrap().id, "magnetar-ejecta");
         assert_eq!(magnetic_strength, Some(0.0));
         assert!(options.is_empty());
         for value in ["-1", "8.1", "NaN", "inf"] {
