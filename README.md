@@ -40,6 +40,14 @@ Below the multiplier, the display shows the live counts of burning stars, neutro
 
 Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
 
+The three per-object overlays start off and can be toggled independently.
+
+| Key | Overlay |
+| --- | --- |
+| `F1` | Cyan velocity arrows. Each shaft shows how far the body would move in 0.15 simulated seconds at its current velocity. Dark matter arrows are faint. |
+| `F2` | Amber spin arrows. Each points along the body's spin axis and grows with angular momentum relative to its breakup value, using a compressed scale. |
+| `F3` | Violet dipole loops. Their size and brightness show relative magnetic strength. They include the modeled twist around active black holes and follow `--magnetic-strength`. |
+
 ## The stellar cycle
 
 This is a toy galaxy designed to recycle material. A star tracks its total mass and hydrogen mass fraction `X`. Its hydrogen mass is `M × X` and helium accounts for the rest. Fusion turns hydrogen into helium at fixed total mass. Seeded discs contain a range of stellar ages.

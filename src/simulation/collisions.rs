@@ -218,12 +218,12 @@ impl Collisions {
             }),
         });
         let module = body_shader(
-            device, "Stellar collisions and jets", concat!(
-                include_str!("spin.wgsl"), "\n", include_str!("magnetic_model.wgsl"), "\n", include_str!("collisions.wgsl"), "\n",
-                include_str!("stellar_fragments.wgsl"), "\n",
-                include_str!("collision_grid.wgsl"), "\n", include_str!("jets.wgsl"), "\n",
-                include_str!("stellar.wgsl"), "\n", include_str!("black_hole_burst.wgsl"),
-            ),
+            device, "Stellar collisions and jets", &[
+                super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("collisions.wgsl"),
+                include_str!("stellar_fragments.wgsl"),
+                include_str!("collision_grid.wgsl"), include_str!("jets.wgsl"),
+                include_str!("stellar.wgsl"), include_str!("black_hole_burst.wgsl"),
+            ],
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Collision pipeline layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[],

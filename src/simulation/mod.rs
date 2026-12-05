@@ -16,6 +16,8 @@ pub(crate) const SOFTENING: f32 = 0.22;
 const SPARE_BODIES: usize = 32_768;
 const GALACTIC_JET_SPARE_BODIES: usize = 98_304;
 const BODY_SHADER: &str = include_str!("body.wgsl");
+pub(crate) const SPIN_SHADER: &str = include_str!("spin.wgsl");
+pub(crate) const MAGNETIC_SHADER: &str = include_str!("magnetic_model.wgsl");
 
 // Matches body.wgsl. Signed interaction radii distinguish compact bodies from
 // stars/clouds. A zero radius is collisionless, a zero mass is vacant.
@@ -105,6 +107,10 @@ impl InitialScene {
 
     pub fn set_magnetic_strength(&mut self, scale: f32) {
         self.stellar_rules.magnetic_strength = scale;
+    }
+
+    pub(crate) fn magnetic_strength(&self) -> f32 {
+        self.stellar_rules.magnetic_strength
     }
 
     pub fn horizon_radius(&self, mass: f32) -> f32 {
@@ -205,9 +211,9 @@ impl Simulation {
     }
 }
 
-pub(crate) fn body_shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+pub(crate) fn body_shader(device: &wgpu::Device, label: &str, modules: &[&str]) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(format!("{BODY_SHADER}\n{source}").into()),
+        source: wgpu::ShaderSource::Wgsl([&[BODY_SHADER], modules].concat().join("\n").into()),
     })
 }

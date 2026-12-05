@@ -1,5 +1,6 @@
 mod device;
 mod hud;
+mod object_overlays;
 mod post;
 mod telemetry;
 
@@ -8,11 +9,14 @@ use crate::{
     simulation::{body_shader, CollisionStats, InitialScene, Simulation},
 };
 use hud::{Hud, LimitCaption};
+use object_overlays::ObjectOverlays;
 use post::{PostProcess, HDR_FORMAT};
 use std::{error::Error, sync::Arc};
 use telemetry::Telemetry;
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
+
+const CAMERA_SHADER: &str = include_str!("camera.wgsl");
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -29,7 +33,8 @@ struct Params {
     sky_count: u32,
     inverse_reference_radius: f32,
     probe_count: u32,
-    pad: [f32; 2],
+    magnetic_strength: f32,
+    pad: f32,
 }
 
 pub struct Renderer {
@@ -38,6 +43,8 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     star_pipeline: wgpu::RenderPipeline,
+    object_overlays: ObjectOverlays,
+    magnetic_strength: f32,
     simulation: Simulation,
     follow: MassReadback,
     sky_count: u32,
@@ -111,7 +118,7 @@ impl Renderer {
             wgpu::BindGroupEntry { binding: 3, resource: lights.as_entire_binding() },
         ] });
         let hud = Hud::new(&device);
-        let shader = body_shader(&device, "Stars", include_str!("stars.wgsl"));
+        let shader = body_shader(&device, "Stars", &[CAMERA_SHADER, include_str!("stars.wgsl")]);
         let additive = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
@@ -124,14 +131,20 @@ impl Renderer {
             &device, &shader, &stars_layout, HDR_FORMAT, Some(additive), "fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let object_overlays = ObjectOverlays::new(&device, &params, &simulation.bodies);
         let post = PostProcess::new(&device, &config, &hud.view);
         let count = simulation.capacity + sky_count + light_count;
         Ok(Self {
             surface, device, queue, config, star_pipeline, simulation, follow, sky_count, inverse_reference_radius,
             probe_count, stars_group, post, params, hud, telemetry,
             count, limit_caption: LimitCaption::default(),
+            object_overlays, magnetic_strength: scene.magnetic_strength(),
         })
     }
+    pub fn toggle_object_overlay(&mut self, key: winit::keyboard::KeyCode) -> bool {
+        self.object_overlays.toggle(key)
+    }
+
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         if size.width == 0 || size.height == 0 { return; }
         self.config.width = size.width; self.config.height = size.height;
@@ -213,7 +226,8 @@ impl Renderer {
             sky_count: self.sky_count,
             inverse_reference_radius: self.inverse_reference_radius,
             probe_count: self.probe_count,
-            pad: [0.0; 2],
+            magnetic_strength: self.magnetic_strength,
+            pad: 0.0,
         };
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         self.hud.update(
@@ -225,6 +239,7 @@ impl Renderer {
             pass.set_pipeline(&self.star_pipeline);
             pass.set_bind_group(0, &self.stars_group, &[]);
             pass.draw(0..4, 0..self.count);
+            self.object_overlays.draw(&mut pass, self.simulation.capacity);
         }
         self.post.render(&mut encoder, &view);
         self.queue.submit(Some(encoder.finish()));

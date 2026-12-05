@@ -39,7 +39,7 @@ fn sample_compact_field(source: Body, offset: vec3<f32>, distance_sq: f32) -> ve
     var shape = dipole_field(axis, normal);
     let black_hole = source.kind == BLACK_HOLE;
     if black_hole {
-        let twist = 0.65 * spin_fraction(source, abs(source.velocity_radius.w));
+        let twist = black_hole_field_twist(source);
         shape += twist * cross(axis, normal);
     }
     let core = select(0.095, 0.14, black_hole);

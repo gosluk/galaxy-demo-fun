@@ -67,6 +67,12 @@ impl App {
             self.camera.set_orbit_key(character, pressed);
         }
         if !pressed { return; }
+        if let PhysicalKey::Code(code) = event.physical_key {
+            if self.renderer.toggle_object_overlay(code) {
+                self.pacing.redraw();
+                return;
+            }
+        }
         if event.physical_key == PhysicalKey::Code(KeyCode::KeyP) {
             self.accrue_playback(Instant::now());
             self.paused = !self.paused;

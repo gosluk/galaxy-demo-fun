@@ -1,18 +1,3 @@
-struct Params {
-    right: vec4<f32>,
-    down: vec4<f32>,
-    forward: vec4<f32>,
-    camera: vec4<f32>,
-    viewport: vec2<f32>,
-    clip_per_unit: vec2<f32>,
-    prediction: f32,
-    sprite_scale: f32,
-    body_count: u32,
-    sky_count: u32,
-    inverse_reference_radius: f32,
-    probe_count: u32,
-}
-@group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> sky: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> bodies: array<Body>;
 @group(0) @binding(3) var<storage, read> lights: array<vec4<f32>>;
@@ -81,7 +66,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         let body = bodies[instance];
         let radius = body.velocity_radius.w * p.inverse_reference_radius;
         if body.position_mass.w <= 0.0 || radius == 0.0 { return hidden(); }
-        scene = body.position_mass.xyz + body.velocity_radius.xyz * p.prediction - p.camera.xyz;
+        scene = predicted_body_offset(body);
         world_radius = abs(body.velocity_radius.w);
         if body.kind == NEUTRON {
             color = vec3(0.04, 0.30, 1.0);
@@ -109,16 +94,16 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         }
     }
 
-    let camera_xy = vec2(dot(scene, p.right.xyz), dot(scene, p.down.xyz));
-    let camera_z = dot(scene, p.forward.xyz);
-    if camera_z <= select(0.05, 0.0, background) {
+    let view = world_to_view(scene);
+    let camera_z = view.z;
+    if camera_z <= select(BODY_NEAR_PLANE, 0.0, background) {
         return hidden();
     }
     if kind == STAR {
         color *= clamp(3.7 / camera_z, 0.18, 1.7);
     }
     let corner = 2.0 * vec2(f32(vertex & 1u), f32(vertex >> 1u)) - vec2(1.0);
-    let projected = camera_xy * p.clip_per_unit;
+    let projected = view.xy * p.clip_per_unit;
     let scale = select(max(0.70, p.sprite_scale), 1.0, background);
     let projected_radius = world_radius * (0.5 * p.viewport.y * p.clip_per_unit.y) / camera_z;
     let extent = 2.0 * max(size * scale, projected_radius) / p.viewport;

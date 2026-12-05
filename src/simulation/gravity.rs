@@ -118,10 +118,10 @@ impl Gravity {
                 wgpu::BindGroupEntry { binding: binding as u32, resource }
             }).collect::<Vec<_>>(),
         });
-        let module = body_shader(device, "Mass tree and acceleration mesh", concat!(
-            include_str!("spin.wgsl"), "\n", include_str!("magnetic_model.wgsl"), "\n",
-            include_str!("gravity.wgsl"), "\n", include_str!("magnetic_grid.wgsl"), "\n", include_str!("mass_tree.wgsl"),
-        ));
+        let module = body_shader(device, "Mass tree and acceleration mesh", &[
+            super::SPIN_SHADER, super::MAGNETIC_SHADER,
+            include_str!("gravity.wgsl"), include_str!("magnetic_grid.wgsl"), include_str!("mass_tree.wgsl"),
+        ]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Gravity pipeline layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[],
         });

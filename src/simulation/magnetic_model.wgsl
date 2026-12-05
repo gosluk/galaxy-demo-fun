@@ -26,6 +26,10 @@ fn compact_field_strength(body: Body) -> f32 {
     return 0.0;
 }
 
+fn black_hole_field_twist(body: Body) -> f32 {
+    return 0.65 * spin_fraction(body, abs(body.velocity_radius.w));
+}
+
 fn dipole_field(axis: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return 3.0 * dot(axis, normal) * normal - axis;
 }
