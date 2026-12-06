@@ -48,6 +48,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Esc", "Exit"),
 ];
 
+const CLOSED: Rect = Rect(LEFT, 319, 230, 31);
 const RESET: Rect = Rect(LEFT, 569, 128, 33);
 const SAVE: Rect = Rect(398, 569, 96, 33);
 const LOAD: Rect = Rect(502, 569, 96, 33);
@@ -89,6 +90,7 @@ pub(super) enum Action {
     Step(usize, isize),
     Page(isize),
     Reset,
+    ToggleClosed,
     Start,
 }
 
@@ -116,11 +118,12 @@ impl Screen {
                 return Some(Action::Tab(tab));
             }
         }
+        if form.tab == Tab::Shared && CLOSED.contains(x, y) { return Some(Action::ToggleClosed); }
         for (slot, index) in form.visible().enumerate() {
             let (minus, value, plus) = field_parts(field_rect(slot));
             if minus.contains(x, y) { return Some(Action::Step(index, -1)); }
             if value.contains(x, y) {
-                let field = &form.fields()[index];
+                let field = form.field(index);
                 let size = if self.measure(field.label_value(), 19.0) <= (value.2 - 22) as f32 { 19.0 } else { 14.0 };
                 let offset = x.saturating_sub(value.0 + 10) as f32;
                 let cursor = (0..=field.text.len()).min_by(|&a, &b| {
@@ -187,7 +190,7 @@ impl Screen {
 
     fn draw_fields(&mut self, form: &Form) {
         for (slot, index) in form.visible().enumerate() {
-            let field = &form.fields()[index];
+            let field = form.field(index);
             let rect = field_rect(slot);
             let (minus, value, plus) = field_parts(rect);
             let focus = form.focus.as_ref().filter(|focus| focus.index == index);
@@ -227,6 +230,26 @@ impl Screen {
             self.button(NEXT, "Next", PANEL, if form.page + 1 < form.page_count() { TEXT } else { BORDER });
         }
         if form.tab == Tab::Shared {
+            let square = Rect(CLOSED.0 + 1, CLOSED.1 + 6, 19, 19);
+            self.rect(square, if form.closed { PRIMARY } else { BORDER });
+            if form.closed {
+                for offset in 0..4 {
+                    self.rect(Rect(square.0 + 4 + offset, square.1 + 8 + offset, 2, 2), TEXT);
+                }
+                for offset in 0..8 {
+                    self.rect(Rect(square.0 + 7 + offset, square.1 + 11 - offset, 2, 2), TEXT);
+                }
+            } else {
+                self.rect(Rect(square.0 + 1, square.1 + 1, 17, 17), INPUT);
+            }
+            self.text(CLOSED.0 + 28, CLOSED.1 + 21, "Closed universe", 18.0, TEXT);
+            if form.closed {
+                self.wrapped(LEFT, 386, 620,
+                    "Use spherical space with no edge. A full great-circle trip is twice the distance to the antipode. Gravity and contact physics run in a separate engine.", 18.0);
+                self.wrapped(LEFT, 448, 620,
+                    "The closed engine uses simpler models for stellar evolution, jets, magnetic deflection and contacts.", 18.0);
+                return;
+            }
             self.wrapped(LEFT, 359, 620,
                 "The lifetime multiplier applies to all stars. Heavier stars still burn through their fuel more quickly.", 18.0);
             self.text(LEFT, 413, "Set magnetic strength to zero to turn off magnetic deflection.", 18.0, MUTED);
@@ -331,4 +354,29 @@ fn scenario_title(id: &str) -> String {
     let mut title = id.replace('-', " ");
     title[0..1].make_ascii_uppercase();
     title
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::launch::Overrides;
+    use crate::scenario::DEFAULT;
+
+    #[test]
+    fn geometry_checkbox_is_only_available_in_shared_settings() {
+        let mut form = Form::new(DEFAULT.defaults(), Overrides {
+            star_retention: None, star_lifetime: None, magnetic_strength: None,
+        }, None);
+        let mut screen = Screen::new();
+        let (x, y) = (CLOSED.0 + 2, CLOSED.1 + 7);
+        assert!(!matches!(screen.action(&form, x, y), Some(Action::ToggleClosed)));
+        form.set_tab(Tab::Shared);
+        assert!(matches!(screen.action(&form, x, y), Some(Action::ToggleClosed)));
+        screen.draw(&form);
+        let unchecked = screen.pixels[y * WIDTH + x];
+        form.toggle_closed();
+        screen.draw(&form);
+        assert_ne!(screen.pixels[y * WIDTH + x], unchecked);
+        assert_eq!(form.selection().unwrap().antipode, Some(100.0));
+    }
 }

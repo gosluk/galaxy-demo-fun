@@ -2,6 +2,7 @@ use super::{Overrides, Selection};
 use crate::{
     scenario::{Kind, Parameter, Scenario, AVAILABLE, DEFAULT},
     simulation::{StarRetention, DEFAULT_STAR_LIFETIME, MAX_STAR_LIFETIME},
+    simulation_bounded::{valid_antipode, DEFAULT_ANTIPODE, MAX_ANTIPODE, MIN_ANTIPODE},
 };
 use minifb::Key;
 
@@ -10,6 +11,7 @@ const LIFETIME: usize = 0;
 const MAGNETIC: usize = 1;
 const RETENTION: usize = 2;
 const RADIUS: usize = 3;
+const ANTIPODE: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -57,10 +59,12 @@ pub(super) struct Form {
     pub status: Option<String>,
     drafts: Vec<Vec<Field>>,
     shared: [Field; 4],
+    pub closed: bool,
+    antipode: Field,
 }
 
 impl Form {
-    pub fn new(default_values: Vec<f64>, overrides: Overrides) -> Self {
+    pub fn new(default_values: Vec<f64>, overrides: Overrides, antipode: Option<f64>) -> Self {
         let selected = AVAILABLE.iter().position(|s| s.id == DEFAULT.id).expect("default scenario in catalog");
         let mut drafts: Vec<_> = AVAILABLE.iter().map(|s| scenario_fields(s, &s.defaults())).collect();
         drafts[selected] = scenario_fields(DEFAULT, &default_values);
@@ -83,7 +87,14 @@ impl Form {
             Field::new(Parameter::number("Delete beyond (simulation units)", 100.0, 0.001_f64.min(radius),
                 1e18_f64.max(radius), 10.0), radius),
         ];
-        Self { selected, tab: Tab::Scenario, page: 0, focus: None, status: None, drafts, shared }
+        let closed = antipode.is_some();
+        let antipode = antipode.unwrap_or_else(|| if valid_antipode(radius) { radius } else { DEFAULT_ANTIPODE });
+        Self { selected, tab: Tab::Scenario, page: 0, focus: None, status: None, drafts, shared, closed, antipode: antipode_field(antipode) }
+    }
+
+    pub fn toggle_closed(&mut self) {
+        self.closed = !self.closed;
+        self.focus = None;
     }
 
     pub fn scenario(&self) -> &'static Scenario {
@@ -97,17 +108,28 @@ impl Form {
         }
     }
 
-    pub fn fields(&self) -> &[Field] {
+    fn field_count(&self) -> usize {
         match self.tab {
-            Tab::Scenario => &self.drafts[self.selected],
-            Tab::Shared => &self.shared,
-            Tab::Shortcuts => &[],
+            Tab::Scenario => self.drafts[self.selected].len(),
+            Tab::Shared if self.closed => ANTIPODE + 1,
+            Tab::Shared => self.shared.len(),
+            Tab::Shortcuts => 0,
+        }
+    }
+
+    pub fn field(&self, index: usize) -> &Field {
+        match self.tab {
+            Tab::Scenario => &self.drafts[self.selected][index],
+            Tab::Shared if self.closed && index == ANTIPODE => &self.antipode,
+            Tab::Shared => &self.shared[index],
+            Tab::Shortcuts => unreachable!("shortcuts has no inputs"),
         }
     }
 
     fn field_mut(&mut self, index: usize) -> &mut Field {
         match self.tab {
             Tab::Scenario => &mut self.drafts[self.selected][index],
+            Tab::Shared if self.closed && index == ANTIPODE => &mut self.antipode,
             Tab::Shared => &mut self.shared[index],
             Tab::Shortcuts => unreachable!("shortcuts has no inputs"),
         }
@@ -121,18 +143,18 @@ impl Form {
     }
 
     fn use_custom_radius(&mut self, index: usize) {
-        if self.tab == Tab::Shared && index == RADIUS {
+        if self.tab == Tab::Shared && !self.closed && index == RADIUS {
             self.shared[RETENTION].text = "1".into();
         }
     }
 
     pub fn page_count(&self) -> usize {
-        self.fields().len().div_ceil(PER_PAGE).max(1)
+        self.field_count().div_ceil(PER_PAGE).max(1)
     }
 
     pub fn visible(&self) -> std::ops::Range<usize> {
         let start = self.page * PER_PAGE;
-        start..(start + PER_PAGE).min(self.fields().len())
+        start..(start + PER_PAGE).min(self.field_count())
     }
 
     pub fn select_adjacent(&mut self, delta: isize) {
@@ -163,6 +185,8 @@ impl Form {
                 self.drafts[self.selected] = scenario_fields(scenario, &scenario.defaults());
             }
             Tab::Shared => {
+                self.closed = false;
+                self.antipode = antipode_field(DEFAULT_ANTIPODE);
                 for field in &mut self.shared {
                     field.text = field.spec.default.to_string();
                 }
@@ -174,12 +198,12 @@ impl Form {
     }
 
     pub fn focus(&mut self, index: usize) {
-        let cursor = self.fields()[index].text.len();
+        let cursor = self.field(index).text.len();
         self.focus = Some(Focus { index, cursor, replace: true });
     }
 
     pub fn focus_at(&mut self, index: usize, cursor: usize) {
-        self.focus = Some(Focus { index, cursor: cursor.min(self.fields()[index].text.len()), replace: false });
+        self.focus = Some(Focus { index, cursor: cursor.min(self.field(index).text.len()), replace: false });
     }
 
     pub fn save(&mut self) {
@@ -192,40 +216,69 @@ impl Form {
             let path = setup_path()?;
             let parent = path.parent().ok_or("Invalid setup path")?;
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let mut data = format!("galaxy-setup-v1\n{}\n", self.scenario().id);
-            for field in &self.drafts[self.selected] { data.push_str(&format!("{}\t{}\n", field.spec.label, field.text)); }
-            data.push_str("[shared]\n");
-            for field in &self.shared {
-                let value = if field.value().is_some() { field.text.clone() } else { field.spec.default.to_string() };
-                data.push_str(&format!("{}\t{}\n", field.spec.label, value));
-            }
+            let data = self.encode_setup();
             std::fs::write(&path, data).map_err(|e| e.to_string())?;
             Ok(())
         })();
         self.status = Some(match result { Ok(()) => "Starting setup saved".into(), Err(e) => format!("Save failed: {e}") });
     }
 
+    fn encode_setup(&self) -> String {
+        let mut data = format!("galaxy-setup-v2\n{}\n", self.scenario().id);
+        for field in &self.drafts[self.selected] { data.push_str(&format!("{}\t{}\n", field.spec.label, field.text)); }
+        data.push_str("[shared]\n");
+        for field in &self.shared {
+            let value = if field.value().is_some() { field.text.clone() } else { field.spec.default.to_string() };
+            data.push_str(&format!("{}\t{}\n", field.spec.label, value));
+        }
+        let antipode = self.antipode.value().unwrap_or(DEFAULT_ANTIPODE);
+        data.push_str(&format!("Closed universe\t{}\n{}\t{antipode}\n", u8::from(self.closed), self.antipode.spec.label));
+        data
+    }
+
+    fn decode_setup(&mut self, data: &str) -> Result<(), String> {
+        let mut lines = data.lines();
+        let v2 = match lines.next() {
+            Some("galaxy-setup-v2") => true,
+            Some("galaxy-setup-v1") => false,
+            _ => return Err("Unsupported setup format".into()),
+        };
+        let id = lines.next().ok_or("Missing scenario")?;
+        let index = AVAILABLE.iter().position(|s| s.id == id).ok_or("Unknown scenario")?;
+        let mut fields = scenario_fields(AVAILABLE[index], &AVAILABLE[index].defaults());
+        let mut shared = std::array::from_fn(|i| Field::new(self.shared[i].spec, self.shared[i].spec.default));
+        for field in &mut fields { read_field(&mut lines, field)?; }
+        if lines.next() != Some("[shared]") { return Err("Missing shared settings".into()); }
+        for field in &mut shared { read_field(&mut lines, field)?; }
+        let mut antipode = antipode_field(DEFAULT_ANTIPODE);
+        let closed = if v2 {
+            let closed = match lines.next() {
+                Some("Closed universe\t1") => true,
+                Some("Closed universe\t0") => false,
+                _ => return Err("Invalid closed universe setting".into()),
+            };
+            read_field(&mut lines, &mut antipode)?;
+            closed
+        } else {
+            false
+        };
+        if lines.next().is_some() { return Err("Unexpected extra settings".into()); }
+        let values: Vec<_> = fields.iter().map(|f| f.value().unwrap()).collect();
+        if let Some(error) = AVAILABLE[index].startup_error(&values) { return Err(error.into()); }
+        self.selected = index;
+        self.drafts[index] = fields;
+        self.shared = shared;
+        self.antipode = antipode;
+        self.closed = closed;
+        self.set_tab(Tab::Scenario);
+        Ok(())
+    }
+
     pub fn load(&mut self) {
-        let result = (|| -> Result<(usize, Vec<Field>, [Field; 4]), String> {
-            let data = std::fs::read_to_string(setup_path()?).map_err(|e| e.to_string())?;
-            let mut lines = data.lines();
-            if lines.next() != Some("galaxy-setup-v1") { return Err("Unsupported setup format".into()); }
-            let id = lines.next().ok_or("Missing scenario")?;
-            let index = AVAILABLE.iter().position(|s| s.id == id).ok_or("Unknown scenario")?;
-            let mut fields = scenario_fields(AVAILABLE[index], &AVAILABLE[index].defaults());
-            let mut shared = std::array::from_fn(|i| Field::new(self.shared[i].spec, self.shared[i].spec.default));
-            for field in &mut fields { read_field(&mut lines, field)?; }
-            if lines.next() != Some("[shared]") { return Err("Missing shared settings".into()); }
-            for field in &mut shared { read_field(&mut lines, field)?; }
-            if lines.next().is_some() { return Err("Unexpected extra settings".into()); }
-            let values: Vec<_> = fields.iter().map(|f| f.value().unwrap()).collect();
-            if let Some(error) = AVAILABLE[index].startup_error(&values) { return Err(error.into()); }
-            Ok((index, fields, shared))
-        })();
+        let result = setup_path().and_then(|path| std::fs::read_to_string(path).map_err(|e| e.to_string()))
+            .and_then(|data| self.decode_setup(&data));
         match result {
-            Ok((index, fields, shared)) => {
-                self.selected = index; self.drafts[index] = fields; self.shared = shared;
-                self.set_tab(Tab::Scenario);
+            Ok(()) => {
                 self.status = Some("Starting setup loaded".into());
             }
             Err(e) => self.status = Some(format!("Load failed: {e}")),
@@ -257,7 +310,7 @@ impl Form {
         let delta = direction as f64 * field.spec.step;
         let rounded = ((current + delta) * 1e12).round() / 1e12;
         field.text = rounded.clamp(field.spec.min, field.spec.max).to_string();
-        if self.tab == Tab::Shared && index == RETENTION {
+        if self.tab == Tab::Shared && !self.closed && index == RETENTION {
             self.sync_scenario_radius();
         }
         self.focus(index);
@@ -296,8 +349,11 @@ impl Form {
         if let Some(error) = self.scenario().startup_error(&values) {
             return Some((Tab::Scenario, 0, error));
         }
+        let shared_len = if self.closed { ANTIPODE } else { shared_len };
         self.shared[..shared_len].iter().position(|f| f.value().is_none())
             .map(|field| (Tab::Shared, field, self.shared[field].spec.label))
+            .or_else(|| (self.closed && self.antipode.value().is_none())
+                .then_some((Tab::Shared, ANTIPODE, self.antipode.spec.label)))
     }
 
     pub fn reveal_error(&mut self) {
@@ -315,14 +371,20 @@ impl Form {
         let values = self.drafts[self.selected].iter().map(Field::value).collect::<Option<Vec<_>>>()?;
         let star_lifetime = self.shared[LIFETIME].value()? * f64::from(DEFAULT_STAR_LIFETIME);
         let magnetic_strength = self.shared[MAGNETIC].value()?;
-        let star_retention = match self.shared[RETENTION].value()? as usize {
-            1 => Some(StarRetention::Radius(self.shared[RADIUS].value()? as f32)),
-            2 => Some(StarRetention::Unlimited),
-            _ => None,
+        let (star_retention, antipode) = if self.closed {
+            (None, Some(self.antipode.value()?))
+        } else {
+            let retention = match self.shared[RETENTION].value()? as usize {
+                1 => Some(StarRetention::Radius(self.shared[RADIUS].value()? as f32)),
+                2 => Some(StarRetention::Unlimited),
+                _ => None,
+            };
+            (retention, None)
         };
         Some(Selection {
             scenario: self.scenario(),
             values,
+            antipode,
             overrides: Overrides {
                 star_retention,
                 star_lifetime: Some(star_lifetime as f32),
@@ -330,6 +392,10 @@ impl Form {
             },
         })
     }
+}
+
+fn antipode_field(value: f64) -> Field {
+    Field::new(Parameter::number("Distance to antipode (simulation units)", DEFAULT_ANTIPODE, MIN_ANTIPODE, MAX_ANTIPODE, 1.0), value)
 }
 
 fn setup_path() -> Result<std::path::PathBuf, String> {
@@ -414,7 +480,37 @@ mod tests {
             star_retention: None,
             star_lifetime: Some(7200.0),
             magnetic_strength: None,
-        })
+        }, None)
+    }
+
+    #[test]
+    fn checked_geometry_round_trips_without_overwriting_cartesian_distance() {
+        let mut form = form();
+        form.set_tab(Tab::Shared);
+        form.step(RADIUS, 1);
+        assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));
+
+        form.toggle_closed();
+        assert_eq!(form.field_count(), 3);
+        form.field_mut(ANTIPODE).text = "40".into();
+        let encoded = form.encode_setup();
+        form.field_mut(ANTIPODE).text = "0".into();
+        assert!(form.selection().is_none());
+        assert!(form.decode_setup(&encoded.replace("\t40\n", "\tNaN\n")).is_err());
+        assert!(form.selection().is_none());
+
+        form.decode_setup(&encoded).unwrap();
+        let selection = form.selection().unwrap();
+        assert_eq!(selection.antipode, Some(40.0));
+        assert_eq!(selection.overrides.star_retention, None);
+        assert_eq!(selection.overrides.star_lifetime, Some(7200.0));
+        form.toggle_closed();
+        assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));
+
+        let old = encoded.split("Closed universe\t").next().unwrap().replace("galaxy-setup-v2", "galaxy-setup-v1");
+        form.decode_setup(&old).unwrap();
+        assert_eq!(form.selection().unwrap().antipode, None);
+        assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));
     }
 
     #[test]
@@ -423,7 +519,7 @@ mod tests {
         form.step(0, 1);
         let ringmaker = AVAILABLE.iter().position(|s| s.id == "ringmaker").unwrap();
         form.select(ringmaker);
-        let count = form.fields().iter().position(|f| f.spec.label == "Disc stars").unwrap();
+        let count = form.visible().find(|&index| form.field(index).spec.label == "Disc stars").unwrap();
         form.focus(count);
         for key in [Key::Key1, Key::Key0, Key::Key0, Key::Key0] {
             form.edit(key, false);
@@ -433,31 +529,31 @@ mod tests {
         let scene = selected.scenario.initial_scene(&selected.values).unwrap();
         assert_eq!(scene.bodies.len(), 1_000 + 768 + 1);
         form.select(0);
-        assert_eq!(form.fields()[0].value(), Some(0.28));
+        assert_eq!(form.field(0).value(), Some(0.28));
         form.select(ringmaker);
-        assert_eq!(form.fields()[count].value(), Some(1000.0));
+        assert_eq!(form.field(count).value(), Some(1000.0));
         form.reset();
-        assert_eq!(form.fields()[count].value(), Some(320_000.0));
+        assert_eq!(form.field(count).value(), Some(320_000.0));
     }
 
     #[test]
     fn global_deletion_distance_follows_defaults_and_keeps_custom_edits() {
         let mut form = form();
         form.set_tab(Tab::Shared);
-        assert_eq!(form.fields().len(), 4);
-        assert_eq!(form.fields()[RADIUS].value(), Some(100.0));
+        assert_eq!(form.field_count(), 4);
+        assert_eq!(form.field(RADIUS).value(), Some(100.0));
         assert_eq!(form.selection().unwrap().overrides.star_retention, None);
 
         let triple = AVAILABLE.iter().position(|s| s.id == "triple-encounter").unwrap();
         form.select(triple);
         form.set_tab(Tab::Shared);
-        assert_eq!(form.fields()[RADIUS].value(), Some(300.0));
+        assert_eq!(form.field(RADIUS).value(), Some(300.0));
         form.focus(RADIUS);
         form.edit(Key::Key3, false);
         assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(3.0)));
         form.select(0);
         form.set_tab(Tab::Shared);
-        assert_eq!(form.fields()[RADIUS].value(), Some(3.0));
+        assert_eq!(form.field(RADIUS).value(), Some(3.0));
 
         form.focus(RADIUS);
         form.edit(Key::Key0, false);
@@ -465,7 +561,7 @@ mod tests {
         form.step(RETENTION, 1);
         assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Unlimited));
         form.reset();
-        assert_eq!(form.fields()[RADIUS].value(), Some(100.0));
+        assert_eq!(form.field(RADIUS).value(), Some(100.0));
         assert_eq!(form.selection().unwrap().overrides.star_retention, None);
         form.step(RADIUS, 1);
         assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));
@@ -476,19 +572,19 @@ mod tests {
         let mut form = form();
         let cloud = AVAILABLE.iter().position(|s| s.id == "hydrogen-cloud").unwrap();
         form.select(cloud);
-        assert_eq!(form.fields()[0].spec.label, "Starting particles");
-        assert!(form.fields()[0].spec.max.is_infinite());
+        assert_eq!(form.field(0).spec.label, "Starting particles");
+        assert!(form.field(0).spec.max.is_infinite());
         form.field_mut(0).text = "16000000".into();
         assert!(form.selection().is_some());
         form.field_mut(0).text = "16000001".into();
-        assert_eq!(form.fields()[0].value(), Some(16_000_001.0));
+        assert_eq!(form.field(0).value(), Some(16_000_001.0));
         assert!(form.selection().is_none());
         assert!(form.error().unwrap().2.contains("GPU collision capacity"));
         form.field_mut(0).text = "12345".into();
         let selection = form.selection().unwrap();
         assert_eq!(selection.scenario.initial_scene(&selection.values).unwrap().bodies.len(), 12_345);
         form.reset();
-        assert_eq!(form.fields()[0].value(), Some(844_000.0));
+        assert_eq!(form.field(0).value(), Some(844_000.0));
     }
 
     #[test]

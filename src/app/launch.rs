@@ -1,3 +1,4 @@
+use crate::simulation_bounded::{valid_antipode, DEFAULT_ANTIPODE};
 use crate::scenario::{Scenario, AVAILABLE, DEFAULT};
 use crate::simulation::{StarRetention, DEFAULT_STAR_LIFETIME, MAX_STAR_LIFETIME};
 
@@ -13,6 +14,7 @@ pub(super) enum Launch {
     ListScenarios,
     Run {
         scenario: Option<&'static Scenario>,
+        antipode: Option<f64>,
         options: Vec<String>,
         star_retention: Option<StarRetention>,
         star_lifetime: Option<f32>,
@@ -36,6 +38,8 @@ impl Launch {
         }
 
         let mut scenario = None;
+        let mut closed = false;
+        let mut antipode = None;
         let mut options = Vec::new();
         let mut star_retention = None;
         let mut star_lifetime = None;
@@ -59,6 +63,18 @@ impl Launch {
                             format!("Unknown scenario {id:?}. Run galaxy --list-scenarios to see available scenarios.")
                         })?,
                 );
+            } else if arg == "--closed-universe" {
+                if closed {
+                    return Err("--closed-universe can only be specified once".into());
+                }
+                closed = true;
+            } else if arg == "--antipode-distance" {
+                if antipode.is_some() {
+                    return Err("--antipode-distance can only be specified once".into());
+                }
+                antipode = Some(args.next().and_then(|value| value.parse::<f64>().ok())
+                    .filter(|&distance| valid_antipode(distance))
+                    .ok_or("--antipode-distance requires a distance from 0.01 to 1000000")?);
             } else if arg == "--retention-radius" {
                 if star_retention.is_some() {
                     return Err("--retention-radius can only be specified once".into());
@@ -84,8 +100,16 @@ impl Launch {
             }
         }
 
+        if !closed && antipode.is_some() {
+            return Err("--antipode-distance requires --closed-universe".into());
+        }
+        let antipode = closed.then(|| antipode.unwrap_or_else(|| match star_retention {
+            Some(StarRetention::Radius(radius)) if valid_antipode(f64::from(radius)) => f64::from(radius),
+            _ => DEFAULT_ANTIPODE,
+        }));
         Ok(Self::Run {
             scenario,
+            antipode,
             options,
             star_retention,
             star_lifetime,
@@ -118,10 +142,12 @@ fn parse_star_lifetime(value: &str) -> Result<f32, String> {
 pub(super) fn print_help() {
     println!("Usage: galaxy [--scenario <name>] [--retention-radius <units|off>] [--star-lifetime <seconds>]");
     println!("              [--magnetic-strength <0..8>] [scenario options]");
+    println!("              [--closed-universe [--antipode-distance <units>]]");
     println!("       galaxy --list-scenarios");
     println!("       galaxy --help");
     println!("\nOmit --scenario to choose a scenario in the startup window.");
     println!("--retention-radius overrides the scenario's object-removal distance from the center of mass.");
+    println!("--closed-universe selects spherical space. The antipode distance defaults to 100 units or the supplied retention distance if in range.");
     println!("--star-lifetime sets how many simulated seconds a fresh reference-mass star lives (default {DEFAULT_STAR_LIFETIME}).");
     println!("--magnetic-strength scales magnetic deflection (default 1, use 0 to disable).");
     println!("\nScenario options:");
@@ -149,6 +175,24 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Launch, String> {
         Launch::parse(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn closed_universe_is_explicit_and_validates_size() {
+        for (args, expected) in [
+            (&[][..], None),
+            (&["--closed-universe"][..], Some(100.0)),
+            (&["--closed-universe", "--retention-radius", "40"][..], Some(40.0)),
+            (&["--closed-universe", "--retention-radius", "off", "--antipode-distance", "12.5"][..], Some(12.5)),
+        ] {
+            let Launch::Run { antipode, .. } = parse(args).unwrap() else { panic!("expected run"); };
+            assert_eq!(antipode, expected);
+        }
+        assert!(parse(&["--antipode-distance", "40"]).is_err());
+        assert!(parse(&["--closed-universe", "--closed-universe"]).is_err());
+        for distance in ["0", "NaN", "inf", "1000001", "-10"] {
+            assert!(parse(&["--closed-universe", "--antipode-distance", distance]).is_err());
+        }
     }
 
     #[test]

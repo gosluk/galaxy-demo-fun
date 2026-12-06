@@ -273,18 +273,24 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             launch::print_scenarios();
             return Ok(());
         }
-        Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength } => {
+        Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength, antipode } => {
             let overrides = launch::Overrides { star_retention, star_lifetime, magnetic_strength };
-            let (scenario, values, overrides) = match scenario {
-                Some(scenario) => (scenario, scenario.launch_values(&options)?, overrides),
-                None => match scenario_picker::choose(crate::scenario::DEFAULT.launch_values(&options)?, overrides)? {
-                    Some(selection) => (selection.scenario, selection.values, selection.overrides),
+            let (scenario, values, overrides, antipode) = match scenario {
+                Some(scenario) => (scenario, scenario.launch_values(&options)?, overrides, antipode),
+                None => match scenario_picker::choose(crate::scenario::DEFAULT.launch_values(&options)?, overrides, antipode)? {
+                    Some(selection) => (selection.scenario, selection.values, selection.overrides, selection.antipode),
                     None => return Ok(()),
                 },
             };
             #[cfg(target_os = "linux")]
             lower_cpu_priority();
             let mut scene = scenario.initial_scene(&values)?;
+            if let Some(distance) = antipode {
+                return crate::simulation_bounded::run(
+                    scene, distance, scenario, &values,
+                    overrides.star_lifetime, overrides.magnetic_strength,
+                );
+            }
             if let Some(star_retention) = overrides.star_retention {
                 scene.star_retention = star_retention;
             }

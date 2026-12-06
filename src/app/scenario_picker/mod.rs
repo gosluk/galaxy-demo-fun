@@ -12,12 +12,13 @@ pub(super) struct Selection {
     pub scenario: &'static Scenario,
     pub values: Vec<f64>,
     pub overrides: Overrides,
+    pub antipode: Option<f64>,
 }
 
-pub(super) fn choose(values: Vec<f64>, overrides: Overrides) -> Result<Option<Selection>, minifb::Error> {
+pub(super) fn choose(values: Vec<f64>, overrides: Overrides, antipode: Option<f64>) -> Result<Option<Selection>, minifb::Error> {
     let mut window = Window::new("Galaxy • Scenario setup", WIDTH, HEIGHT, WindowOptions::default())?;
     window.set_target_fps(60);
-    let mut form = Form::new(values, overrides);
+    let mut form = Form::new(values, overrides, antipode);
     let mut screen = Screen::new();
     let mut mouse_was_down = false;
     let mut dirty = true;
@@ -35,6 +36,7 @@ pub(super) fn choose(values: Vec<f64>, overrides: Overrides) -> Result<Option<Se
                 Key::Key1 if ctrl => form.set_tab(Tab::Scenario),
                 Key::Key2 if ctrl => form.set_tab(Tab::Shared),
                 Key::Key3 if ctrl => form.set_tab(Tab::Shortcuts),
+                Key::Space if form.tab == Tab::Shared => form.toggle_closed(),
                 Key::Tab => form.tab_focus(shift),
                 Key::PageUp => form.turn_page(-1),
                 Key::PageDown => form.turn_page(1),
@@ -48,7 +50,7 @@ pub(super) fn choose(values: Vec<f64>, overrides: Overrides) -> Result<Option<Se
         let mouse_down = window.get_mouse_down(MouseButton::Left);
         if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
             let text_field = match screen.action(&form, x as usize, y as usize) {
-                Some(Action::Focus(index, _)) => !matches!(form.fields()[index].spec.kind, Kind::Choice(_)),
+                Some(Action::Focus(index, _)) => !matches!(form.field(index).spec.kind, Kind::Choice(_)),
                 _ => false,
             };
             window.set_cursor_style(if text_field { CursorStyle::Ibeam } else { CursorStyle::Arrow });
@@ -64,6 +66,7 @@ pub(super) fn choose(values: Vec<f64>, overrides: Overrides) -> Result<Option<Se
                     Some(Action::Step(index, direction)) => form.step(index, direction),
                     Some(Action::Page(direction)) => form.turn_page(direction),
                     Some(Action::Reset) => form.reset(),
+                    Some(Action::ToggleClosed) => form.toggle_closed(),
                     Some(Action::Start) => start = true,
                     None => form.focus = None,
                 }

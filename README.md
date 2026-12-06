@@ -58,6 +58,16 @@ The three per-object overlays start off and can be toggled independently.
 | `F2` | Amber spin arrows. Each points along the body's spin axis and grows with angular momentum relative to its reference spin limit, using a compressed scale. |
 | `F3` | Violet dipole loops. Their size and brightness show relative magnetic strength. They include the modeled twist around active black holes and follow `--magnetic-strength`. |
 
+## Closed universe
+
+Check **Closed universe** in **Shared settings** before starting. The **Distance to antipode** field sets the farthest possible distance between two points. A setting of 100 units gives a straight loop of 200 units. The checkbox and distance are saved with the setup. Uncheck it to use the Cartesian engine and its **Delete beyond** setting on the next run.
+
+```sh
+cargo run --release --locked -- --scenario magnetar-ejecta --closed-universe --antipode-distance 6
+```
+
+The closed engine maps each scenario onto a fixed 3-sphere and uses geodesic motion and softened spherical gravity. Very small universes can fold the initial scene around the antipode and change its starting geometry. The engine has its own simplified stellar evolution, jets, magnetic deflection, accretion, and rebounds. The standard scenarios keep their seeded population sizes. Large closed runs can advance slowly, especially on the CPU fallback, and the title shows completed physics steps. The camera supports the same navigation and playback keys, with **F** keeping the large mass concentration in view.
+
 ## The stellar cycle
 
 This is a toy galaxy designed to recycle material. A star tracks its total mass and hydrogen mass fraction `X`. Its hydrogen mass is `M × X` and helium accounts for the rest. Fusion turns hydrogen into helium at fixed total mass. Seeded discs contain a range of stellar ages.
