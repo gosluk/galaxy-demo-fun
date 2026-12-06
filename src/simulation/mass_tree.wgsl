@@ -1,16 +1,17 @@
 // Count live bodies per leaf and remember each body's unique place in that leaf.
 @compute @workgroup_size(128)
-fn bin_mass(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.body_count { return; }
-    let body = bodies[id.x].position_mass;
+fn bin_mass(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    if id >= p.body_count { return; }
+    let body = bodies[id].position_mass;
     if body.w <= 0.0 {
-        paths[id.x] = Motion(vec4(0.0), vec4(0.0));
+        paths[id] = Motion(vec4(0.0), vec4(0.0));
         return;
     }
     let leaf = leaf_index(body.xyz);
-    leaf_slots[id.x] = vec2(leaf, atomicAdd(&bins.counts[leaf], 1u));
-    if p.magnetic_strength > 0.0 && bodies[id.x].velocity_radius.w < 0.0 {
-        bin_magnetic_source(id.x, bodies[id.x]);
+    leaf_slots[id] = vec2(leaf, atomicAdd(&bins.counts[leaf], 1u));
+    if p.magnetic_strength > 0.0 && bodies[id].velocity_radius.w < 0.0 {
+        bin_magnetic_source(id, bodies[id]);
     }
 }
 
@@ -32,10 +33,11 @@ fn allocate_leaves(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
 }
 
 @compute @workgroup_size(128)
-fn order_bodies(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.body_count || bodies[id.x].position_mass.w <= 0.0 { return; }
-    let slot = leaf_slots[id.x];
-    body_order[tree[level.x + slot.x].leaf_start + slot.y] = id.x;
+fn order_bodies(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    if id >= p.body_count || bodies[id].position_mass.w <= 0.0 { return; }
+    let slot = leaf_slots[id];
+    body_order[tree[level.x + slot.x].leaf_start + slot.y] = id;
 }
 
 fn body_moment(slot: u32) -> vec4<f32> {
@@ -47,16 +49,17 @@ var<workgroup> moments: array<vec4<f32>, 128>;
 
 // Cache sums for aligned blocks. Leaf ranges can start and end inside a block.
 @compute @workgroup_size(128)
-fn sum_blocks(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+fn sum_blocks(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let id = slot_index(invocation, groups);
     var value = vec4(0.0);
-    if id.x < atomicLoad(&bins.live) { value = body_moment(id.x); }
+    if id < atomicLoad(&bins.live) { value = body_moment(id); }
     moments[lane] = value;
     for (var stride = MOMENT_BLOCK / 2u; stride > 0u; stride /= 2u) {
         workgroupBarrier();
         if lane % MOMENT_BLOCK < stride { moments[lane] += moments[lane + stride]; }
     }
-    if lane % MOMENT_BLOCK == 0u && id.x < p.body_count {
-        block_moments[id.x / MOMENT_BLOCK] = moments[lane];
+    if lane % MOMENT_BLOCK == 0u && id < p.body_count {
+        block_moments[id / MOMENT_BLOCK] = moments[lane];
     }
 }
 

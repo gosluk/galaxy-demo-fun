@@ -143,13 +143,13 @@ impl Gravity {
         });
         pass.set_bind_group(0, &self.group, &[TREE_DEPTH * self.level_stride]);
         pass.set_pipeline(&self.bin);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
         pass.set_pipeline(&self.allocate);
         pass.dispatch_workgroups(level_count(TREE_DEPTH).div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.order);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
         pass.set_pipeline(&self.blocks);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
         pass.set_pipeline(&self.leaves);
         pass.dispatch_workgroups(level_count(TREE_DEPTH).div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.reduce);
@@ -167,7 +167,7 @@ impl Gravity {
         });
         pass.set_bind_group(0, &self.group, &[0]);
         pass.set_pipeline(&self.kick);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
     }
 
     pub(super) fn camera_mass_size(&self) -> u64 {

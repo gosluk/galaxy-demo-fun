@@ -408,8 +408,10 @@ mod tests {
         form.select(cloud);
         assert_eq!(form.fields()[0].spec.label, "Starting particles");
         assert!(form.fields()[0].spec.max.is_infinite());
-        form.field_mut(0).text = "10000000".into();
-        assert_eq!(form.fields()[0].value(), Some(10_000_000.0));
+        form.field_mut(0).text = "16000000".into();
+        assert!(form.selection().is_some());
+        form.field_mut(0).text = "16000001".into();
+        assert_eq!(form.fields()[0].value(), Some(16_000_001.0));
         assert!(form.selection().is_none());
         assert!(form.error().unwrap().2.contains("GPU collision capacity"));
         form.field_mut(0).text = "12345".into();

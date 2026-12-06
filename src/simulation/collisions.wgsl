@@ -60,7 +60,8 @@ struct Impact {
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read_write> paths: array<Motion>;
 struct ContactChoice {
-    pair: atomic<u32>,
+    rank: atomic<u32>,
+    partner: atomic<u32>,
     collapse_rate: f32,
 }
 @group(0) @binding(5) var<storage, read_write> choices: array<ContactChoice>;
@@ -74,8 +75,7 @@ const INDEX_MASK = (1u << INDEX_BITS) - 1u;
 const NO_CONTACT = 0xffffffffu;
 const FLYBY_BIT = 0x80000000u;
 const CAPTURE_BIT = 0x40000000u;
-// The highest two bits encode category. The remaining bits above the slot encode rank.
-const RANK_MAX = f32((CAPTURE_BIT >> INDEX_BITS) - 1u);
+const RANK_MAX = 511.0;
 const BASE_CELL = 0.008;
 const FLYBY_RANGE = 2.5;
 const FLYBY_STRENGTH = 0.12;
@@ -154,11 +154,11 @@ fn interaction_rank(a: Motion, b: Motion, first: u32, second: u32) -> u32 {
                 sweep_squared / (p.dt * p.dt), miss_squared) &&
                 bodies[first].kind == BURNING && bodies[second].kind == BURNING;
         }
-        if !surface_pass { return u32(time * RANK_MAX) << INDEX_BITS; }
+        if !surface_pass { return u32(time * RANK_MAX); }
     }
 
     let capture = accretion_time(a, b, delta, sweep, radii);
-    if capture <= 1.0 { return CAPTURE_BIT | (u32(capture * RANK_MAX) << INDEX_BITS); }
+    if capture <= 1.0 { return CAPTURE_BIT | u32(capture * RANK_MAX); }
 
     let closest = closest_approach(delta, sweep);
     if closest < 0.0 || closest >= 1.0 { return NO_CONTACT; }
@@ -167,7 +167,7 @@ fn interaction_rank(a: Motion, b: Motion, first: u32, second: u32) -> u32 {
     if miss_squared >= limit * limit { return NO_CONTACT; }
     // A real contact always wins. Among flybys, prefer the closest relative to body size.
     let rank = u32(miss_squared / (limit * limit) * (RANK_MAX - 1.0));
-    return FLYBY_BIT | (rank << INDEX_BITS);
+    return FLYBY_BIT | rank;
 }
 
 fn flash(position: vec3<f32>) {
@@ -646,8 +646,9 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
 }
 
 @compute @workgroup_size(128)
-fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
-    let index = id.x;
+fn resolve_contacts(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    let index = id;
     if index >= p.capacity { return; }
     let path = paths[index];
     if path.start_mass.w <= 0.0 {
@@ -658,14 +659,13 @@ fn resolve_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
 
-    let choice = atomicLoad(&choices[index].pair);
-    if choice != NO_CONTACT {
-        let other = choice & INDEX_MASK;
-        let other_choice = atomicLoad(&choices[other].pair);
+    let other = atomicLoad(&choices[index].partner);
+    if other != NO_CONTACT {
         // The pair can be changed only by its lower-index member, and only
         // when both participants chose this same contact from the snapshot.
-        if other_choice != NO_CONTACT && (other_choice & INDEX_MASK) == index {
+        if atomicLoad(&choices[other].partner) == index {
             if index < other {
+                let choice = atomicLoad(&choices[index].rank);
                 if (choice & FLYBY_BIT) != 0u {
                     resolve_flyby(index, other, path, paths[other]);
                 } else if (choice & CAPTURE_BIT) != 0u {

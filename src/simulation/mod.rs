@@ -12,16 +12,21 @@ pub use playback::Playback;
 
 const DT: f64 = 1.0 / 30.0;
 const WORKGROUP: u32 = 128;
+const DISPATCH_ROW_GROUPS: u32 = 32_768;
 pub(crate) const SOFTENING: f32 = 0.22;
 const SPARE_BODIES: usize = 32_768;
-const COLLISION_INDEX_BITS: u32 = 21;
+const COLLISION_INDEX_BITS: u32 = 24;
 const BODY_SLOT_LIMIT: usize = 1 << COLLISION_INDEX_BITS;
-// Exclusive initial-count limit, reserving slots for simulation-created bodies.
-pub(crate) const INITIAL_BODY_SLOT_LIMIT: usize = BODY_SLOT_LIMIT - SPARE_BODIES;
+pub(crate) const MAX_CLOUD_PARTICLES: usize = 16_000_000;
+pub(crate) const LEGACY_CLOUD_LIMIT: usize = (1 << 21) - SPARE_BODIES - 1;
 const GALACTIC_JET_SPARE_BODIES: usize = 98_304;
 const BODY_SHADER: &str = include_str!("body.wgsl");
 pub(crate) const SPIN_SHADER: &str = include_str!("spin.wgsl");
 pub(crate) const MAGNETIC_SHADER: &str = include_str!("magnetic_model.wgsl");
+
+fn dispatch_slots(pass: &mut wgpu::ComputePass<'_>, groups: u32) {
+    pass.dispatch_workgroups(groups.min(DISPATCH_ROW_GROUPS), groups.div_ceil(DISPATCH_ROW_GROUPS), 1);
+}
 
 // Matches body.wgsl. Signed interaction radii distinguish compact bodies from
 // stars/clouds. A zero radius is collisionless, a zero mass is vacant.
@@ -98,16 +103,12 @@ impl InitialScene {
         }
     }
 
-    fn body_slot_count(&self) -> usize {
+    pub(crate) fn body_slot_count(&self) -> usize {
         let spare_bodies = match self.stellar_rules.jet_profile {
             JetProfile::Galactic => GALACTIC_JET_SPARE_BODIES,
             _ => SPARE_BODIES,
         };
         self.bodies.len() + spare_bodies
-    }
-
-    pub(crate) fn body_buffer_size(&self) -> u64 {
-        self.body_slot_count() as u64 * std::mem::size_of::<Body>() as u64
     }
 
     pub fn ignite(&self, star: &mut Body, hydrogen: f32) {
@@ -181,6 +182,21 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    pub(crate) fn body_buffer_size(slots: usize) -> u64 {
+        slots as u64 * std::mem::size_of::<Body>() as u64
+    }
+
+    pub(crate) fn estimated_gpu_bytes(slots: usize) -> u64 {
+        Self::body_buffer_size(slots)
+            // Motion, grid entries, contact choices, vacant slots, and gravity order/leaf/moments.
+            + slots as u64 * (32 + 16 + 12 + 8 + 4 + 8 + 1)
+            + slots.next_power_of_two() as u64 * 8
+            // Allow a second body-sized buffer for startup upload staging.
+            + Self::body_buffer_size(slots)
+            // Fixed simulation tables, render targets, and allocator overhead.
+            + (256 << 20)
+    }
+
     pub fn new(
         device: &wgpu::Device, queue: &wgpu::Queue, scene: &InitialScene, initial_stats: CollisionStats,
     ) -> Self {

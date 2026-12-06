@@ -161,7 +161,8 @@ pub(super) struct Collisions {
     allocate: wgpu::ComputePipeline,
     scatter: wgpu::ComputePipeline,
     bucket_groups: u32,
-    find: wgpu::ComputePipeline,
+    rank: wgpu::ComputePipeline,
+    choose: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
     fragment: wgpu::ComputePipeline,
     burn: wgpu::ComputePipeline,
@@ -218,7 +219,7 @@ impl Collisions {
             wgpu::BufferUsages::COPY_DST,
         );
         let entries = storage("Collision grid entries", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
-        let choices = storage("Contact choice and gas collapse rate", u64::from(capacity) * 8, wgpu::BufferUsages::empty());
+        let choices = storage("Contact choice and gas collapse rate", u64::from(capacity) * 12, wgpu::BufferUsages::empty());
         let vacant = storage("Vacant and exhausted body slot lists", u64::from(capacity) * 8, wgpu::BufferUsages::empty());
         let lights = storage("Transient lights and supernova shockwaves", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
         let buffers = [&params, bodies, motion, &buckets, &entries, &choices, &vacant, &counters, &lights];
@@ -265,7 +266,8 @@ impl Collisions {
                 apply: pipeline("apply_gas"),
                 reset_grid_count: pipeline("reset_grid_count"),
             }),
-            begin: pipeline("begin_step"), bin: pipeline("bin_paths"), find: pipeline("find_contacts"),
+            begin: pipeline("begin_step"), bin: pipeline("bin_paths"),
+            rank: pipeline("rank_contacts"), choose: pipeline("choose_contacts"),
             resolve: pipeline("resolve_contacts"), sparks: pipeline("update_lights"),
             fragment: pipeline("scatter_stellar_impacts"),
             burn: pipeline("burn_fuel"), explode: pipeline("explode_stars"),
@@ -296,7 +298,7 @@ impl Collisions {
                 (&gas.reset_grid_count, 1),
             ] {
                 pass.set_pipeline(pipeline);
-                pass.dispatch_workgroups(groups, 1, 1);
+                super::dispatch_slots(&mut pass, groups);
             }
             drop(pass);
             encoder.clear_buffer(&self.buckets, 0, None);
@@ -306,21 +308,23 @@ impl Collisions {
             pass.set_bind_group(0, &self.group, &[]);
         }
         pass.set_pipeline(&self.bin);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
         pass.set_pipeline(&self.allocate);
-        pass.dispatch_workgroups(self.bucket_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.bucket_groups);
         pass.set_pipeline(&self.scatter);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
-        pass.set_pipeline(&self.find);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
+        pass.set_pipeline(&self.rank);
+        super::dispatch_slots(&mut pass, self.body_groups);
+        pass.set_pipeline(&self.choose);
+        super::dispatch_slots(&mut pass, self.body_groups);
         pass.set_pipeline(&self.sparks);
         pass.dispatch_workgroups(self.light_count.div_ceil(WORKGROUP), 1, 1);
         pass.set_pipeline(&self.resolve);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
         pass.set_pipeline(&self.fragment);
         pass.dispatch_workgroups(self.body_groups.min(128), 1, 1);
         pass.set_pipeline(&self.burn);
-        pass.dispatch_workgroups(self.body_groups, 1, 1);
+        super::dispatch_slots(&mut pass, self.body_groups);
         pass.set_pipeline(&self.explode);
         pass.dispatch_workgroups(self.body_groups.min(128), 1, 1);
     }

@@ -166,9 +166,10 @@ fn interpolate_force(position: vec3<f32>) -> vec3<f32> {
 }
 
 @compute @workgroup_size(128)
-fn kick(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= atomicLoad(&bins.live) { return; }
-    let index = body_order[id.x];
+fn kick(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    if id >= atomicLoad(&bins.live) { return; }
+    let index = body_order[id];
     let body = bodies[index];
     var acceleration: vec3<f32>;
     if body.velocity_radius.w <= 0.0 {

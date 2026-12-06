@@ -30,10 +30,8 @@ fn distribution(count: usize) -> (usize, usize, usize) {
 }
 
 pub(super) fn startup_error(values: &[f64]) -> Option<&'static str> {
-    // Input has no configured maximum; packed GPU collision indices do.
-    // Check before allocating or sampling an unsupported cloud.
-    (values[0] >= crate::simulation::INITIAL_BODY_SLOT_LIMIT as f64)
-        .then_some("Starting particles exceeds GPU collision capacity")
+    (values[0] > crate::simulation::MAX_CLOUD_PARTICLES as f64)
+        .then_some("Starting particles exceeds GPU collision capacity (16,000,000 maximum)")
 }
 
 fn build(values: &[f64]) -> InitialScene {
@@ -146,14 +144,12 @@ mod tests {
         for value in [0.0, -1.0, 1.5, f64::INFINITY, f64::NAN, usize::MAX as f64] {
             assert!(!spec.accepts(value));
         }
-        let mut values = SCENARIO.launch_values(&["--particles".into(), "2000000".into()]).unwrap();
-        assert_eq!(values[0], 2_000_000.0);
+        let mut values = SCENARIO.launch_values(&["--particles".into(), "10000000".into()]).unwrap();
+        assert_eq!(values[0], 10_000_000.0);
         assert!(startup_error(&values).is_none());
-        for count in [crate::simulation::INITIAL_BODY_SLOT_LIMIT - 1, crate::simulation::INITIAL_BODY_SLOT_LIMIT] {
-            values[0] = count as f64;
-            assert_eq!(startup_error(&values).is_some(), count == crate::simulation::INITIAL_BODY_SLOT_LIMIT);
-        }
-        values[0] = 10_000_000.0;
+        values[0] = crate::simulation::MAX_CLOUD_PARTICLES as f64;
+        assert!(startup_error(&values).is_none());
+        values[0] += 1.0;
         assert!(SCENARIO.initial_scene(&values).err().unwrap().contains("GPU collision capacity"));
     }
 }

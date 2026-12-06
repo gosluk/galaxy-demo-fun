@@ -107,7 +107,8 @@ fn bucket_index(cell: vec3<i32>, tier: u32) -> u32 {
 
 fn insert_path(index: u32) -> u32 {
     if index >= p.capacity { return 0u; }
-    atomicStore(&choices[index].pair, NO_CONTACT);
+    atomicStore(&choices[index].rank, NO_CONTACT);
+    atomicStore(&choices[index].partner, NO_CONTACT);
     let path = paths[index];
     if path.start_mass.w <= 0.0 {
         // A star marked for removal still occupies its slot in this snapshot.
@@ -126,10 +127,11 @@ fn insert_path(index: u32) -> u32 {
 }
 
 @compute @workgroup_size(128)
-fn bin_paths(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+fn bin_paths(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let id = slot_index(invocation, groups);
     if lane == 0u { atomicStore(&group_tiers, 0u); }
     workgroupBarrier();
-    let tier = insert_path(id.x);
+    let tier = insert_path(id);
     if tier != 0u { atomicOr(&group_tiers, tier); }
     workgroupBarrier();
     if lane == 0u {
@@ -144,11 +146,12 @@ var<workgroup> bucket_start: u32;
 // Reserve one contiguous range per occupied bucket. Each workgroup claims its
 // combined range with one global atomic addition. Scatter fills from the end.
 @compute @workgroup_size(128)
-fn allocate_buckets(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+fn allocate_buckets(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let id = slot_index(invocation, groups);
     var count = 0u;
     var offset = 0u;
-    if id.x <= p.bucket_mask {
-        count = atomicLoad(&grid.buckets[id.x].start);
+    if id <= p.bucket_mask {
+        count = atomicLoad(&grid.buckets[id].start);
         if count > 0u { offset = atomicAdd(&bucket_total, count); }
     }
     workgroupBarrier();
@@ -159,28 +162,32 @@ fn allocate_buckets(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local
     workgroupBarrier();
     if count > 0u {
         let end = bucket_start + offset + count;
-        atomicStore(&grid.buckets[id.x].start, end);
-        grid.buckets[id.x].end = end;
+        atomicStore(&grid.buckets[id].start, end);
+        grid.buckets[id].end = end;
     }
 }
 
 @compute @workgroup_size(128)
-fn scatter_paths(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.capacity { return; }
-    let path = paths[id.x];
+fn scatter_paths(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    if id >= p.capacity { return; }
+    let path = paths[id];
     if path.start_mass.w <= 0.0 || path.velocity_radius.w == 0.0 { return; }
     let tier = path_tier(path);
     let cell = grid_cell(midpoint(path), cell_width(tier));
     let bucket = bucket_index(cell, tier);
     let entry = atomicSub(&grid.buckets[bucket].start, 1u) - 1u;
-    entries[entry] = GridEntry(cell, (tier << INDEX_BITS) | id.x);
+    entries[entry] = GridEntry(cell, (tier << INDEX_BITS) | id);
 }
 
-@compute @workgroup_size(128)
-fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= atomicLoad(&counters.colliders) { return; }
-    let own = entries[id.x].tier_and_slot;
+// First reduce the rank, then break ties by partner slot using the finalized ranks.
+// Separate dispatches keep both reductions independent of GPU execution order.
+fn find_contacts(entry_index: u32, choose_partner: bool) {
+    if entry_index >= atomicLoad(&counters.colliders) { return; }
+    let own = entries[entry_index].tier_and_slot;
     let index = own & INDEX_MASK;
+    var chosen_rank = NO_CONTACT;
+    if choose_partner { chosen_rank = atomicLoad(&choices[index].rank); }
     let own_tier = own >> INDEX_BITS;
     let path = paths[index];
     let middle = midpoint(path);
@@ -210,9 +217,15 @@ fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
                         // the lower slot index tests the pair.
                         if tier == own_tier && other <= index { continue; }
                         let rank = interaction_rank(path, paths[other], index, other);
-                        if rank != NO_CONTACT {
-                            best = min(best, rank | other);
-                            atomicMin(&choices[other].pair, rank | index);
+                        if rank == NO_CONTACT { continue; }
+                        if choose_partner {
+                            if rank == chosen_rank { best = min(best, other); }
+                            if rank == atomicLoad(&choices[other].rank) {
+                                atomicMin(&choices[other].partner, index);
+                            }
+                        } else {
+                            best = min(best, rank);
+                            atomicMin(&choices[other].rank, rank);
                         }
                     }
                 }
@@ -220,6 +233,20 @@ fn find_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if best != NO_CONTACT {
-        atomicMin(&choices[index].pair, best);
+        if choose_partner {
+            atomicMin(&choices[index].partner, best);
+        } else {
+            atomicMin(&choices[index].rank, best);
+        }
     }
+}
+
+@compute @workgroup_size(128)
+fn rank_contacts(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    find_contacts(slot_index(id, groups), false);
+}
+
+@compute @workgroup_size(128)
+fn choose_contacts(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    find_contacts(slot_index(id, groups), true);
 }

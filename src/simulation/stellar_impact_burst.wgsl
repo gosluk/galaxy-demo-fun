@@ -21,7 +21,7 @@ struct StellarBurst {
 }
 
 fn prepare_stellar_burst(first: u32) -> StellarBurst {
-    let second = atomicLoad(&choices[first].pair) & INDEX_MASK;
+    let second = atomicLoad(&choices[first].partner);
     let a = paths[first];
     let b = paths[second];
     let impact = impact_at(first, second, a, b, p.dt * candidate_time(a, b));

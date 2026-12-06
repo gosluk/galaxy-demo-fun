@@ -31,3 +31,7 @@ struct Motion {
     start_mass: vec4<f32>,
     velocity_radius: vec4<f32>,
 }
+// Large slot and bucket sweeps can span several rows of workgroups.
+fn slot_index(id: vec3<u32>, groups: vec3<u32>) -> u32 {
+    return id.x + id.y * groups.x * 128u;
+}

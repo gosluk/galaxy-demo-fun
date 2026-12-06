@@ -72,8 +72,9 @@ fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>
 }
 
 @compute @workgroup_size(128)
-fn burn_fuel(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
+fn burn_fuel(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    let i = id;
     // Birth slots were vacant in this step's snapshot. Start their clocks next step.
     if i >= p.capacity || paths[i].start_mass.w <= 0.0 { return; }
     if bodies[i].kind == BLACK_HOLE {

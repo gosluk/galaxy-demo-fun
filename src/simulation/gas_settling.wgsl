@@ -16,16 +16,18 @@ fn gas_path(i: u32) -> bool {
 }
 
 @compute @workgroup_size(128)
-fn bin_gas(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
+fn bin_gas(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    let i = id;
     if i >= p.capacity || !gas_path(i) { return; }
     let cell = grid_cell(paths[i].start_mass.xyz + gas_grid_offset(), GAS_CELL_WIDTH);
     atomicAdd(&grid.buckets[bucket_index(cell, 0u)].start, 1u);
 }
 
 @compute @workgroup_size(128)
-fn scatter_gas(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
+fn scatter_gas(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    let i = id;
     if i >= p.capacity || !gas_path(i) { return; }
     let cell = grid_cell(paths[i].start_mass.xyz + gas_grid_offset(), GAS_CELL_WIDTH);
     let bucket = bucket_index(cell, 0u);
@@ -91,9 +93,10 @@ fn dissipated_velocity(path: Motion, other: Motion) -> vec3<f32> {
 }
 
 @compute @workgroup_size(128)
-fn sample_gas(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= atomicLoad(&counters.colliders) { return; }
-    let entry = entries[id.x];
+fn sample_gas(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    if id >= atomicLoad(&counters.colliders) { return; }
+    let entry = entries[id];
     let i = entry.tier_and_slot;
     let bucket = bucket_index(entry.cell, 0u);
     let first = atomicLoad(&grid.buckets[bucket].start);
@@ -107,7 +110,7 @@ fn sample_gas(@builtin(global_invocation_id) id: vec3<u32>) {
     if neighborhood.compressing {
         // A cyclic shift varies the adjacent pairs and which odd slot is skipped.
         let offset = u32(random_unit(seed) * f32(count)) % count;
-        let order = (id.x - first + offset) % count;
+        let order = (id - first + offset) % count;
         let partner = order ^ 1u;
         if partner < count {
             let other = entries[first + (partner + count - offset) % count];
@@ -120,9 +123,10 @@ fn sample_gas(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(128)
-fn apply_gas(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= atomicLoad(&counters.colliders) { return; }
-    let i = entries[id.x].tier_and_slot;
+fn apply_gas(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let id = slot_index(invocation, groups);
+    if id >= atomicLoad(&counters.colliders) { return; }
+    let i = entries[id].tier_and_slot;
     paths[i].velocity_radius = bodies[i].velocity_radius;
 }
 
