@@ -27,7 +27,7 @@ fn plasma_ionization(body: Body) -> f32 {
 }
 
 struct Motion {
-    // Positive mass is live, zero is vacant, and negative marks a star to remove.
+    // Positive mass is live, zero is vacant, and negative marks an object to remove.
     start_mass: vec4<f32>,
     velocity_radius: vec4<f32>,
 }

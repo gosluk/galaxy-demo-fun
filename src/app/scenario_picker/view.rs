@@ -210,7 +210,7 @@ impl Screen {
                 "The lifetime multiplier applies to all stars. Heavier stars still burn through their fuel more quickly.", 18.0);
             self.text(LEFT, 413, "Set magnetic strength to zero to turn off magnetic deflection.", 18.0, MUTED);
             self.wrapped(LEFT, 446, 620,
-                "Stars and gas beyond the deletion distance from the center of mass are removed. Editing the distance selects Custom distance.", 18.0);
+                "All objects beyond the deletion distance from the center of mass are removed. Editing the distance selects Custom distance.", 18.0);
             let note = format!("Scenario default: {} units. Choose Keep all to disable deletion.", form.scenario_radius());
             self.text(LEFT, 516, &note, 17.0, MUTED);
         }

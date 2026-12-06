@@ -261,3 +261,78 @@ pub(crate) fn body_shader(device: &wgpu::Device, label: &str, modules: &[&str]) 
         source: wgpu::ShaderSource::Wgsl([&[BODY_SHADER], modules].concat().join("\n").into()),
     })
 }
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    fn read<'a>(device: &wgpu::Device, buffer: &'a wgpu::Buffer) -> wgpu::BufferView<'a> {
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| sender.send(result).unwrap());
+        device.poll(wgpu::Maintain::Wait);
+        receiver.recv().unwrap().unwrap();
+        slice.get_mapped_range()
+    }
+
+    #[test]
+    fn boundary_removes_every_body_kind_and_updates_population() {
+        let Some((device, queue)) = pollster::block_on(async {
+            let adapter = wgpu::Instance::default().request_adapter(&wgpu::RequestAdapterOptions::default()).await?;
+            adapter.request_device(&wgpu::DeviceDescriptor::default(), None).await.ok()
+        }) else { return; };
+        let mut scene = InitialScene::new(2.7e-8, 13);
+        scene.star_retention = StarRetention::Radius(1.0);
+        let mut center = Body::new([0.0; 3], [0.0; 3], 1.0e-7);
+        scene.ignite(&mut center, INITIAL_HYDROGEN);
+        scene.bodies.push(center);
+        // Include gas, a star particle, an ordinary star, both compact types,
+        // and a collisionless halo body. Each appears outside and crossing the border.
+        for (kind, radius, activity, axis, sign) in [
+            (HYDROGEN_CLOUD, 0.0001, 0.0, 0, 1.0),
+            (BURNING, 0.0001, -1.0, 0, -1.0),
+            (BURNING, 0.0001, 1.0, 1, 1.0),
+            (NEUTRON, -0.0001, 0.0, 1, -1.0),
+            (BLACK_HOLE, -0.0001, 0.0, 2, 1.0),
+            (BURNING, 0.0, 0.0, 2, -1.0),
+        ] {
+            for (distance, speed) in [(2.0, 0.0), (0.99, 1.0)] {
+                let mut position = [0.0; 3];
+                let mut velocity = [0.0; 3];
+                position[axis] = sign * distance;
+                velocity[axis] = sign * speed;
+                let mut body = Body::new(position, velocity, 1.0e-11);
+                body.kind = kind;
+                body.velocity_radius[3] = radius;
+                body.activity = activity;
+                scene.bodies.push(body);
+            }
+        }
+        let stats = CollisionStats::initial(&scene.bodies);
+        let simulation = Simulation::from_body_slots(&device, &queue, &scene, stats, &scene.bodies);
+        let body_out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Boundary test bodies"), size: simulation.bodies.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let stats_out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Boundary test population"), size: std::mem::size_of::<CollisionStats>() as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        simulation.step(&mut encoder);
+        encoder.copy_buffer_to_buffer(&simulation.bodies, 0, &body_out, 0, simulation.bodies.size());
+        simulation.copy_collision_stats(&mut encoder, &stats_out);
+        queue.submit([encoder.finish()]);
+
+        let body_bytes = read(&device, &body_out);
+        let bodies: &[Body] = bytemuck::cast_slice(&body_bytes);
+        assert!(bodies[0].position_mass[3] > 0.0);
+        assert!(bodies[1..].iter().all(|body| body.position_mass[3] == 0.0));
+        drop(body_bytes);
+        let count_bytes = read(&device, &stats_out);
+        let counts: &[CollisionStats] = bytemuck::cast_slice(&count_bytes);
+        assert_eq!(counts, &[CollisionStats { stars: 1, ..CollisionStats::default() }]);
+    }
+}

@@ -171,21 +171,25 @@ fn kick(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_workg
     if id >= atomicLoad(&bins.live) { return; }
     let index = body_order[id];
     let body = bodies[index];
+    let offset = body.position_mass.xyz - tree[0].position_mass.xyz;
+    if dot(offset, offset) > p.star_retention_radius_squared {
+        paths[index] = Motion(vec4(body.position_mass.xyz, -body.position_mass.w), body.velocity_radius);
+        return;
+    }
     var acceleration: vec3<f32>;
     if body.velocity_radius.w <= 0.0 {
         acceleration = self_excluded_force(body.position_mass.xyz, body.position_mass.w);
     } else {
-        let offset = body.position_mass.xyz - tree[0].position_mass.xyz;
-        if dot(offset, offset) > p.star_retention_radius_squared {
-            paths[index] = Motion(vec4(body.position_mass.xyz, -body.position_mass.w), body.velocity_radius);
-            return;
-        }
         acceleration = interpolate_force(body.position_mass.xyz);
     }
-    let velocity = body.velocity_radius.xyz + p.dt * acceleration;
+    var velocity = body.velocity_radius.xyz + p.dt * acceleration;
     if p.magnetic_strength > 0.0 && body.velocity_radius.w > 0.0 &&
         plasma_ionization(body) > 0.0 && atomicLoad(&bins.magnetic_active) != 0u {
-        paths[index] = Motion(body.position_mass, vec4(magnetic_kick(body, velocity), body.velocity_radius.w));
+        velocity = magnetic_kick(body, velocity);
+    }
+    let next_offset = body.position_mass.xyz + p.dt * velocity - tree[0].position_mass.xyz;
+    if dot(next_offset, next_offset) > p.star_retention_radius_squared {
+        paths[index] = Motion(vec4(body.position_mass.xyz, -body.position_mass.w), body.velocity_radius);
         return;
     }
     paths[index] = Motion(body.position_mass, vec4(velocity, body.velocity_radius.w));

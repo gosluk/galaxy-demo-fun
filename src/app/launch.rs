@@ -121,7 +121,7 @@ pub(super) fn print_help() {
     println!("       galaxy --list-scenarios");
     println!("       galaxy --help");
     println!("\nOmit --scenario to choose a scenario in the startup window.");
-    println!("--retention-radius overrides the scenario's star-removal distance from the center of mass.");
+    println!("--retention-radius overrides the scenario's object-removal distance from the center of mass.");
     println!("--star-lifetime sets how many simulated seconds a fresh reference-mass star lives (default {DEFAULT_STAR_LIFETIME}).");
     println!("--magnetic-strength scales magnetic deflection (default 1, use 0 to disable).");
     println!("\nScenario options:");
