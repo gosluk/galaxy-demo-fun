@@ -271,43 +271,70 @@ fn redistribute_pair(a0: ClosedBody, b0: ClosedBody, center: vec4<f32>, axis: ve
         drift(place(b, gap * (1.0 - fraction) * axis), remaining));
 }
 
-fn scatter_stars(progenitor: ClosedBody, at: vec4<f32>, axis: vec4<f32>, velocity: vec4<f32>, angular: vec4<f32>,
-    mass: f32, radii: f32, energy: f32, remaining: f32, requested: u32, seed: u32) -> Pair {
-    let extra = min(requested - 2u, params.nodes.z - params.count - atomicLoad(&counters.added)) & ~1u;
-    let first = reserve(extra);
-    let count = 2u + select(extra, 0u, first == EMPTY);
+fn scatter_stars(a: ClosedBody, b: ClosedBody, progenitor: ClosedBody, axis: vec4<f32>,
+    radii: f32, energy: f32, remaining: f32, requested: u32, seed: u32) -> Pair {
+    var extra = 0u;
+    var first = EMPTY;
+    loop {
+        extra = min(requested - 2u, params.nodes.z - params.count - atomicLoad(&counters.added)) & ~1u;
+        if extra == 0u { break; }
+        first = reserve(extra);
+        if first != EMPTY { break; }
+    }
+    let count = extra + 2u;
+    let mass = progenitor.material.x;
+    let fraction = b.material.x / mass;
+    let at = progenitor.at;
+    let velocity = progenitor.velocity;
+    let angular = progenitor.spin;
     var fragment = progenitor;
-    fragment.at = at;
     fragment.material.x = mass / f32(count);
-    fragment.state.activity = select(0.0, -1.0, fragment.material.x <= 0.20 * params.matter.x);
+    let is_debris = progenitor.state.activity < 0.0 || fragment.material.x <= 0.20 * params.matter.x;
+    fragment.state.activity = select(0.0, -1.0 - mix(ionization(a), ionization(b), fraction), is_debris);
+    fragment.state.style = pack_style(mix(unpack_style(a.state.style), unpack_style(b.state.style), fraction));
+    if is_debris && params.rules.w != 0.0 {
+        // The material keeps its heat. Its old neighbors are no longer in contact.
+        let heat = mix(thermal_state(a).x, thermal_state(b).x, fraction);
+        fragment.state.auxiliary = pack_thermal(vec2(heat, 0.0));
+    }
     fragment = resize(fragment);
-    let shell = max(2.0 * radii, 6.0 * fragment.material.y * sqrt(f32(count)));
+    let shell = min(0.6 * params.radius, max(2.0 * radii, 6.0 * fragment.material.y * sqrt(f32(count))));
     let speed = max(max(0.025, 1.5 * sqrt(2.0 * mass / length(vec2(shell, params.softening)))), sqrt(0.80 * energy / mass));
-    let side = perpendicular(at, axis);
-    let second = cross4(at, axis, side);
+    let forward = unit(velocity);
+    let stretch = 0.8 * smoothstep(0.0, 0.25 * speed, length(velocity));
+    let pole = unit(angular);
+    let flatten = 0.35 * spin_fraction(progenitor);
     let shared_spin = angular / f32(count);
     var pair = Pair(fragment, fragment);
-    for (var i = 0u; i < count; i++) {
-        let index = f32(i / 2u);
-        let phase = 2.3999632 * index + 2.0 * PI * random(seed);
-        let axial = 1.0 - 0.13 * (index + 0.5) / f32(count / 2u);
-        var ray = axis;
-        if count > 2u {
-            ray = select(random_axis(at, seed ^ ((i / 2u) * 0xd1b54a35u)),
-                axial * axis + sqrt(1.0 - axial * axial) * (cos(phase) * side + sin(phase) * second),
-                requested >= 2048u);
+    for (var i = 0u; i < count; i += 2u) {
+        let hash = seed ^ ((i / 2u) * 0xd1b54a35u);
+        var ray = random_axis(at, hash);
+        if count == 2u && dot(axis, axis) > 0.5 {
+            ray = unit(axis + 0.4 * ray);
         }
-        ray *= select(1.0, -1.0, (i & 1u) != 0u);
-        let lever = shell * ray;
-        let inertia = fragment.material.x * shell * shell;
-        let omega = limit(shared_spin / max(1e-30, inertia), 0.08 * speed / shell);
-        let turn = cross4(at, omega, lever);
-        fragment.velocity = velocity + speed * ray + turn;
+        ray = unit(ray + stretch * dot(ray, forward) * forward - flatten * dot(ray, pole) * pole);
+        // Sample a volume and a range of launch speeds so ejecta do not form a
+        // thin, coherently expanding shell. Partners balance the launch impulse.
+        let inner = 0.75;
+        let outer = 1.35;
+        let volume = mix(inner * inner * inner, outer * outer * outer, random(hash ^ 0x94d049bbu));
+        let distance = shell * pow(volume, 1.0 / 3.0);
+        let radial_speed = speed * mix(0.88, 1.24, random(hash ^ 0x325daeb5u));
+        let lever = distance * ray;
+        let moment = fragment.material.x * distance * distance;
+        let turn = limit(cross4(at, shared_spin, lever) / max(moment, 1e-30), 0.35 * radial_speed);
+        let launch = radial_speed * ray + turn;
         fragment.spin = shared_spin - fragment.material.x * cross4(at, lever, turn);
-        let product = drift(place(fragment, lever), remaining);
-        if i == 0u { pair.a = product; }
-        else if i == 1u { pair.b = product; }
-        else { output[first + i - 2u] = product; }
+        fragment.velocity = velocity + launch;
+        let positive = drift(place(fragment, lever), remaining);
+        fragment.velocity = velocity - launch;
+        let negative = drift(place(fragment, -lever), remaining);
+        if i == 0u {
+            pair = Pair(positive, negative);
+        } else {
+            output[first + i - 2u] = positive;
+            output[first + i - 1u] = negative;
+        }
     }
     return pair;
 }
@@ -406,11 +433,11 @@ fn collide(a0: ClosedBody, b0: ClosedBody, encounter: Choice, seed: u32, crowded
         let burst = encounter.category == HIT && mass > params.matter.w &&
             (!base || (v2 >= 4.0 * escape && directness >= 0.85 && comparable));
         if burst {
-            return scatter_stars(product, center, axis, velocity, angular, mass, radii, energy, remainder, 2048u, seed);
+            return scatter_stars(a, b, product, axis, radii, energy, remainder, 2048u, seed);
         }
         let bound = v2 <= escape || encounter.category == CAPTURE;
         if !base && donor >= 0.20 * params.matter.x && (mass >= 4.0 * params.matter.x || (!bound && directness >= 0.65)) {
-            return scatter_stars(product, center, axis, velocity, angular, mass, radii, energy, remainder, 12u, seed);
+            return scatter_stars(a, b, product, axis, radii, energy, remainder, 12u, seed);
         }
         if base && (bound || (directness >= 0.85 && comparable)) {
             let shed = select(0.02, 0.10, !bound || length(angular) > spin_limit(product));

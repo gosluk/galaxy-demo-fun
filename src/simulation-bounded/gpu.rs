@@ -617,19 +617,107 @@ mod tests {
     }
 
     #[test]
-    fn gpu_high_speed_over_limit_contact_splits_and_preserves_mass() {
+    fn gpu_over_limit_impact_spreads_ejecta_and_preserves_parent_properties() {
+        use crate::simulation_bounded::geometry::{cross, drift, length, separation, transport};
+
         let Some(mut gpu) = pollster::block_on(GpuSimulation::new()).unwrap() else { return };
         let radius = 10.0;
-        let stars: Vec<_> = [(-0.075, 0.8), (0.075, -0.8)].into_iter().map(|(x, speed)| {
-            let (at, v) = seed([x, 0.0, 0.0], [speed, 0.0, 0.0], radius);
-            body(Source { at, mass: 1.0 }, v, BURNING, 0.06)
+        let stars: Vec<_> = [-1.0, 1.0].into_iter().map(|side| {
+            // An already touching, head-on pair centered on ORIGIN, spinning
+            // about z and moving along y. The collision resolves at time zero.
+            let (at, v) = seed([side * 0.05, 0.0, 0.0], [-side * 8.0, 3.5, 0.0], radius);
+            let mut star = body(Source { at, mass: 1.0 }, v, BURNING, 0.06);
+            star.spin = [0.0, 0.0, 0.06, 0.0];
+            star.hydrogen = 0.45 + 0.20 * side;
+            star.activity = if side < 0.0 { -1.8 } else { 0.0 };
+            star.appearance = if side < 0.0 { [1.0, 0.0, 0.0, 2.0] } else { [0.0, 0.0, 1.0, 4.0] };
+            star
         }).collect();
         let mut rules = matter(2);
         rules.stellar_mass_limit = 1.5;
+        rules.merger_first = true;
+        let forces = gpu.accelerations(&stars, radius, 0.55, &rules).unwrap();
+        let parent_momentum = stars.iter().zip(forces).fold([0.0; 4], |sum, (star, force)| {
+            add(sum, transport(star.source.at, ORIGIN, add(star.velocity, scale(force, DT))))
+        });
+        let bulk = scale(parent_momentum, 0.5);
         let result = gpu.step(&stars, radius, 0.55, &rules, 6).unwrap();
         assert_eq!(result.len(), 2048);
-        assert!((result.iter().map(|p| p.source.mass).sum::<f64>() - 2.0).abs() < 1e-6);
-        assert!(result.iter().all(|p| p.activity < 0.0));
+        let mut momentum = [0.0; 4];
+        let mut angular = [0.0; 4];
+        let mut orbital = [0.0; 4];
+        let mut mean_square_direction = [0.0; 3];
+        let mut radius_range = [f64::INFINITY, 0.0_f64];
+        let mut speed_range = [f64::INFINITY, 0.0_f64];
+        for fragment in &result {
+            let mass = fragment.source.mass;
+            assert_eq!(mass, 2.0 / 2048.0);
+            assert_eq!(fragment.kind, BURNING);
+            assert!((fragment.hydrogen - 0.45).abs() < 1e-6);
+            assert!((fragment.activity + 1.4).abs() < DT / 9.0 + 1e-6);
+            let [red, green, blue, brightness] = fragment.appearance;
+            assert!((red - 0.5).abs() < 0.003 && green == 0.0 && (blue - 0.5).abs() < 0.003);
+            assert_eq!(brightness, 3.0);
+            let base = rules.reference_radius * mass.powf(0.8);
+            assert!((fragment.base_radius / base - 1.0).abs() < 1e-5);
+            assert!(fragment.radius > fragment.base_radius);
+            assert!(dot(fragment.source.at, fragment.velocity).abs() < 1e-6);
+            assert!(dot(fragment.source.at, fragment.spin).abs() < 1e-8);
+
+            let (at, velocity) = drift(fragment.source.at, fragment.velocity, -DT, radius);
+            let velocity = transport(at, ORIGIN, velocity);
+            let spin = transport(at, ORIGIN, transport(fragment.source.at, at, fragment.spin));
+            let (direction, angle) = separation(ORIGIN, at);
+            let ray = scale(direction, length(direction).recip());
+            let distance = angle * radius;
+            let relative = add(velocity, scale(bulk, -1.0));
+            let radial_speed = dot(relative, ray);
+            let turn = scale(cross(ORIGIN, scale(ray, distance), relative), mass);
+            momentum = add(momentum, scale(velocity, mass));
+            orbital = add(orbital, turn);
+            angular = add(angular, add(spin, turn));
+            for i in 0..3 {
+                mean_square_direction[i] += ray[i] * ray[i] / result.len() as f64;
+            }
+            radius_range = [radius_range[0].min(distance), radius_range[1].max(distance)];
+            speed_range = [speed_range[0].min(radial_speed), speed_range[1].max(radial_speed)];
+        }
+        let [x, y, z] = mean_square_direction;
+        assert!(y > 1.4 * x && x > 1.4 * z, "{mean_square_direction:?}");
+        assert!(x > 0.18 && z > 0.08, "{mean_square_direction:?}");
+        assert!(radius_range[1] > 1.6 * radius_range[0]);
+        assert!(speed_range[1] > 1.3 * speed_range[0]);
+        assert!(orbital[2] > 0.03, "{orbital:?}");
+        assert!(length(add(momentum, scale(parent_momentum, -1.0))) < 1e-5, "{momentum:?}");
+        assert!(length(add(angular, [0.0, 0.0, -0.12, 0.0])) < 1e-5, "{angular:?}");
+
+        // With no pair of vacant slots, the two parent slots still carry the
+        // entire spray budget. Fragments above the fusion threshold can burn.
+        rules.capacity = 3;
+        let limited = gpu.step(&stars, radius, 0.55, &rules, 6).unwrap();
+        assert_eq!(limited.len(), 2);
+        assert!(limited.iter().all(|p| p.source.mass == 1.0 && p.activity == 0.0));
+        assert!(limited.iter().all(|p| (p.hydrogen - 0.45).abs() < 1e-5));
+
+        rules.capacity = 9;
+        rules.thermal_settling = true;
+        gpu.seed(&stars, &rules).unwrap();
+        let mut debris = [GpuBody::from(stars[0]), GpuBody::from(stars[1])];
+        debris[1].state.activity = -1.4;
+        // Half floats (normalized heat root, contact history): (0.25, 2), (0.5, 3).
+        debris[0].state.auxiliary = 0x4000_3400;
+        debris[1].state.auxiliary = 0x4200_3800;
+        gpu.queue.write_buffer(&gpu.buffers.as_ref().unwrap().bodies, 0, bytemuck::cast_slice(&debris));
+        let heated = gpu.advance_with(radius, 0.55, &rules, 6, true, true, |read, live| {
+            bytemuck::cast_slice::<u8, GpuBody>(read)[..live].to_vec()
+        }).unwrap();
+        assert_eq!(heated.len(), 8);
+        for fragment in &heated {
+            assert_eq!(fragment.material[0], 0.25);
+            assert!((fragment.state.activity + 1.6).abs() < DT as f32 / 9.0 + 1e-6);
+            // sqrt(mean(0.25², 0.5²)), with one cooling step for the two parent slots.
+            assert!((0x3610..=0x3660).contains(&fragment.state.auxiliary));
+        }
     }
 
     #[test]
