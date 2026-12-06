@@ -54,6 +54,7 @@ pub(super) struct Form {
     pub tab: Tab,
     pub page: usize,
     pub focus: Option<Focus>,
+    pub status: Option<String>,
     drafts: Vec<Vec<Field>>,
     shared: [Field; 4],
 }
@@ -82,7 +83,7 @@ impl Form {
             Field::new(Parameter::number("Delete beyond (simulation units)", 100.0, 0.001_f64.min(radius),
                 1e18_f64.max(radius), 10.0), radius),
         ];
-        Self { selected, tab: Tab::Scenario, page: 0, focus: None, drafts, shared }
+        Self { selected, tab: Tab::Scenario, page: 0, focus: None, status: None, drafts, shared }
     }
 
     pub fn scenario(&self) -> &'static Scenario {
@@ -175,6 +176,60 @@ impl Form {
     pub fn focus(&mut self, index: usize) {
         let cursor = self.fields()[index].text.len();
         self.focus = Some(Focus { index, cursor, replace: true });
+    }
+
+    pub fn focus_at(&mut self, index: usize, cursor: usize) {
+        self.focus = Some(Focus { index, cursor: cursor.min(self.fields()[index].text.len()), replace: false });
+    }
+
+    pub fn save(&mut self) {
+        if self.error().is_some() {
+            self.reveal_error();
+            self.status = Some("Correct invalid values before saving".into());
+            return;
+        }
+        let result = (|| -> Result<(), String> {
+            let path = setup_path()?;
+            let parent = path.parent().ok_or("Invalid setup path")?;
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let mut data = format!("galaxy-setup-v1\n{}\n", self.scenario().id);
+            for field in &self.drafts[self.selected] { data.push_str(&format!("{}\t{}\n", field.spec.label, field.text)); }
+            data.push_str("[shared]\n");
+            for field in &self.shared {
+                let value = if field.value().is_some() { field.text.clone() } else { field.spec.default.to_string() };
+                data.push_str(&format!("{}\t{}\n", field.spec.label, value));
+            }
+            std::fs::write(&path, data).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        self.status = Some(match result { Ok(()) => "Starting setup saved".into(), Err(e) => format!("Save failed: {e}") });
+    }
+
+    pub fn load(&mut self) {
+        let result = (|| -> Result<(usize, Vec<Field>, [Field; 4]), String> {
+            let data = std::fs::read_to_string(setup_path()?).map_err(|e| e.to_string())?;
+            let mut lines = data.lines();
+            if lines.next() != Some("galaxy-setup-v1") { return Err("Unsupported setup format".into()); }
+            let id = lines.next().ok_or("Missing scenario")?;
+            let index = AVAILABLE.iter().position(|s| s.id == id).ok_or("Unknown scenario")?;
+            let mut fields = scenario_fields(AVAILABLE[index], &AVAILABLE[index].defaults());
+            let mut shared = std::array::from_fn(|i| Field::new(self.shared[i].spec, self.shared[i].spec.default));
+            for field in &mut fields { read_field(&mut lines, field)?; }
+            if lines.next() != Some("[shared]") { return Err("Missing shared settings".into()); }
+            for field in &mut shared { read_field(&mut lines, field)?; }
+            if lines.next().is_some() { return Err("Unexpected extra settings".into()); }
+            let values: Vec<_> = fields.iter().map(|f| f.value().unwrap()).collect();
+            if let Some(error) = AVAILABLE[index].startup_error(&values) { return Err(error.into()); }
+            Ok((index, fields, shared))
+        })();
+        match result {
+            Ok((index, fields, shared)) => {
+                self.selected = index; self.drafts[index] = fields; self.shared = shared;
+                self.set_tab(Tab::Scenario);
+                self.status = Some("Starting setup loaded".into());
+            }
+            Err(e) => self.status = Some(format!("Load failed: {e}")),
+        }
     }
 
     pub fn tab_focus(&mut self, backwards: bool) {
@@ -275,6 +330,21 @@ impl Form {
             },
         })
     }
+}
+
+fn setup_path() -> Result<std::path::PathBuf, String> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".config")))
+        .ok_or("Cannot find configuration directory")?;
+    Ok(base.join("galaxy-demo").join("starting-setup.txt"))
+}
+
+fn read_field<'a>(lines: &mut impl Iterator<Item = &'a str>, field: &mut Field) -> Result<(), String> {
+    let (label, value) = lines.next().and_then(|line| line.split_once('\t')).ok_or("Missing setting")?;
+    if label != field.spec.label { return Err(format!("Unexpected setting: {label}")); }
+    field.text = value.to_owned();
+    if field.value().is_none() { return Err(format!("Invalid value for {label}")); }
+    Ok(())
 }
 
 fn scenario_fields(scenario: &Scenario, values: &[f64]) -> Vec<Field> {

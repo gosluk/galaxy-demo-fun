@@ -34,11 +34,14 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Arrow keys", "Pan camera"),
     ("W / A / S / D", "Orbit up / left / down / right"),
     ("Q / E / Z / C", "Orbit diagonally"),
+    ("Numpad 7–9 / 4 / 2 / 6 / 1 / 3", "Orbit in the matching directions"),
+    ("Numpad 5 / 0", "Move forward / backward"),
+    ("Shift + movement", "Move or orbit 3× faster"),
     ("F", "Toggle camera follow"),
-    ("P", "Pause or resume"),
+    ("Space", "Pause or resume"),
     ("+ / -", "Double or halve simulation speed"),
-    ("Space", "Warp 100 physics steps"),
-    ("Shift + Space", "Warp 1,000 physics steps"),
+    ("P", "Warp 100 physics steps"),
+    ("Shift + P", "Warp 1,000 physics steps"),
     ("F1", "Toggle velocity vectors"),
     ("F2", "Toggle spin vectors"),
     ("F3", "Toggle magnetic field lines"),
@@ -46,6 +49,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 const RESET: Rect = Rect(LEFT, 569, 128, 33);
+const SAVE: Rect = Rect(398, 569, 96, 33);
+const LOAD: Rect = Rect(502, 569, 96, 33);
 const PREVIOUS: Rect = Rect(733, 569, 76, 33);
 const NEXT: Rect = Rect(821, 569, 75, 33);
 const START: Rect = Rect(766, 613, 130, 33);
@@ -78,7 +83,9 @@ fn field_parts(Rect(x, y, w, h): Rect) -> (Rect, Rect, Rect) {
 pub(super) enum Action {
     Scenario(usize),
     Tab(Tab),
-    Focus(usize),
+    Focus(usize, usize),
+    Save,
+    Load,
     Step(usize, isize),
     Page(isize),
     Reset,
@@ -98,7 +105,7 @@ impl Screen {
         }
     }
 
-    pub fn action(form: &Form, x: usize, y: usize) -> Option<Action> {
+    pub fn action(&self, form: &Form, x: usize, y: usize) -> Option<Action> {
         for index in 0..AVAILABLE.len() {
             if scenario_rect(index).contains(x, y) {
                 return Some(Action::Scenario(index));
@@ -112,9 +119,19 @@ impl Screen {
         for (slot, index) in form.visible().enumerate() {
             let (minus, value, plus) = field_parts(field_rect(slot));
             if minus.contains(x, y) { return Some(Action::Step(index, -1)); }
-            if value.contains(x, y) { return Some(Action::Focus(index)); }
+            if value.contains(x, y) {
+                let field = &form.fields()[index];
+                let size = if self.measure(field.label_value(), 19.0) <= (value.2 - 22) as f32 { 19.0 } else { 14.0 };
+                let offset = x.saturating_sub(value.0 + 10) as f32;
+                let cursor = (0..=field.text.len()).min_by(|&a, &b| {
+                    (self.measure(&field.text[..a], size) - offset).abs().total_cmp(&(self.measure(&field.text[..b], size) - offset).abs())
+                }).unwrap_or(0);
+                return Some(Action::Focus(index, cursor));
+            }
             if plus.contains(x, y) { return Some(Action::Step(index, 1)); }
         }
+        if SAVE.contains(x, y) && form.tab != Tab::Shortcuts { return Some(Action::Save); }
+        if LOAD.contains(x, y) && form.tab != Tab::Shortcuts { return Some(Action::Load); }
         if START.contains(x, y) { return Some(Action::Start); }
         if RESET.contains(x, y) && form.tab != Tab::Shortcuts { return Some(Action::Reset); }
         if PREVIOUS.contains(x, y) && form.page > 0 { return Some(Action::Page(-1)); }
@@ -158,7 +175,9 @@ impl Screen {
         }
 
         self.rect(Rect(LEFT, 605, 638, 1), BORDER);
-        if let Some((_, _, label)) = form.error() {
+        if let Some(status) = &form.status {
+            self.text(LEFT, 636, status, 15.0, ACCENT);
+        } else if let Some((_, _, label)) = form.error() {
             self.text(LEFT, 636, &format!("Check the value for {label}"), 17.0, ERROR);
         } else {
             self.text(LEFT, 636, "Tab to edit  ·  Page Up / Down to page  ·  Enter to start", 17.0, MUTED);
@@ -186,9 +205,9 @@ impl Screen {
             let label = field.label_value();
             let size = if self.measure(label, 19.0) <= (value.2 - 22) as f32 { 19.0 } else { 14.0 };
             self.text(value.0 + 10, value.1 + 21, label, size, TEXT);
-            if let Some(focus) = focus.filter(|f| !f.replace && !matches!(field.spec.kind, Kind::Choice(_))) {
+            if let Some(focus) = focus.filter(|_| !matches!(field.spec.kind, Kind::Choice(_))) {
                 let offset = self.measure(&label[..focus.cursor], size) as usize;
-                self.rect(Rect(value.0 + 11 + offset, value.1 + 6, 1, value.3 - 12), ACCENT);
+                self.rect(Rect(value.0 + 11 + offset, value.1 + 5, 2, value.3 - 10), ACCENT);
             }
             let hint = match field.spec.kind {
                 Kind::Choice(_) => "Use − / + to select".to_owned(),
@@ -199,6 +218,8 @@ impl Screen {
             self.text(rect.0 + 1, rect.1 + FIELD_HEIGHT + 17, &hint, 15.0, if valid { MUTED } else { ERROR });
         }
         self.button(RESET, "Reset defaults", PANEL, MUTED);
+        self.button(SAVE, "Save", PANEL, TEXT);
+        self.button(LOAD, "Load", PANEL, TEXT);
         if form.page_count() > 1 {
             let page = format!("Page {} of {}", form.page + 1, form.page_count());
             self.text(633, 592, &page, 16.0, MUTED);
@@ -219,10 +240,10 @@ impl Screen {
     fn draw_shortcuts(&mut self) {
         self.text(LEFT, 174, "During the simulation", 21.0, TEXT);
         for (index, &(key, action)) in SHORTCUTS.iter().enumerate() {
-            let y = 191 + index * 27;
-            if index % 2 == 0 { self.rect(Rect(LEFT, y, 638, 27), PANEL); }
+            let y = 191 + index * 23;
+            if index % 2 == 0 { self.rect(Rect(LEFT, y, 638, 23), PANEL); }
             self.text(LEFT + 12, y + 19, key, 17.0, ACCENT);
-            self.text(LEFT + 179, y + 19, action, 17.0, TEXT);
+            self.text(LEFT + 265, y + 19, action, 17.0, TEXT);
         }
     }
 

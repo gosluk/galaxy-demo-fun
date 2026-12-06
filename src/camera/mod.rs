@@ -5,6 +5,7 @@ mod follow;
 pub use follow::{Framing, MassReadback};
 
 const FOCAL_LENGTH: f32 = 580.0;
+const FAST_MOVEMENT: f32 = 3.0;
 
 pub struct View {
     pub position: [f32; 3],
@@ -47,8 +48,9 @@ pub struct Camera {
     axes: [[f32; 3]; 3],
     following: bool,
     position: [f32; 3],
-    keys: [bool; 4],
+    keys: [bool; 6],
     orbit_keys: [bool; ORBIT_DIRECTIONS.len()],
+    numpad_orbit: [bool; ORBIT_DIRECTIONS.len()],
     orbit_center: [f32; 3],
     orbit_radius: Option<f32>,
     dragging: bool,
@@ -61,8 +63,9 @@ impl Camera {
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             following: false,
             position: [0.0, 0.0, -distance],
-            keys: [false; 4],
+            keys: [false; 6],
             orbit_keys: [false; ORBIT_DIRECTIONS.len()],
+            numpad_orbit: [false; ORBIT_DIRECTIONS.len()],
             orbit_center: [0.0; 3],
             orbit_radius: None,
             dragging: false,
@@ -97,7 +100,7 @@ impl Camera {
         self.previous = None;
     }
 
-    pub fn scroll(&mut self, delta: MouseScrollDelta) {
+    pub fn scroll(&mut self, delta: MouseScrollDelta, fast: bool) {
         let amount = match delta {
             MouseScrollDelta::LineDelta(_, y) => y,
             MouseScrollDelta::PixelDelta(pos) => (pos.y / 80.0) as f32,
@@ -105,7 +108,7 @@ impl Camera {
         if amount != 0.0 {
             self.following = false;
             self.stop_orbit();
-            self.translate(0.0, 0.0, amount * 0.24);
+            self.translate(0.0, 0.0, amount * 0.24 * if fast { FAST_MOVEMENT } else { 1.0 });
         }
     }
 
@@ -164,6 +167,25 @@ impl Camera {
         }
     }
 
+    pub fn set_numpad_key(&mut self, key: KeyCode, pressed: bool) {
+        let index = match key {
+            KeyCode::Numpad4 => Some(0), KeyCode::Numpad6 => Some(1),
+            KeyCode::Numpad8 => Some(2), KeyCode::Numpad2 => Some(3),
+            KeyCode::Numpad7 => Some(4), KeyCode::Numpad9 => Some(5),
+            KeyCode::Numpad1 => Some(6), KeyCode::Numpad3 => Some(7),
+            _ => None,
+        };
+        if let Some(index) = index {
+            self.numpad_orbit[index] = pressed;
+            if !self.orbiting() { self.orbit_radius = None; }
+        }
+        let movement = match key { KeyCode::Numpad5 => Some(4), KeyCode::Numpad0 => Some(5), _ => None };
+        if let Some(index) = movement {
+            self.keys[index] = pressed;
+            if pressed { self.following = false; }
+        }
+    }
+
     pub fn set_arrow_key(&mut self, key: KeyCode, pressed: bool) {
         let index = match key {
             KeyCode::ArrowLeft => 0, KeyCode::ArrowRight => 1,
@@ -178,11 +200,12 @@ impl Camera {
     }
 
     fn orbiting(&self) -> bool {
-        self.orbit_keys.iter().any(|&pressed| pressed)
+        self.orbit_keys.iter().chain(&self.numpad_orbit).any(|&pressed| pressed)
     }
 
     fn stop_orbit(&mut self) {
         self.orbit_keys.fill(false);
+        self.numpad_orbit.fill(false);
         self.orbit_radius = None;
     }
 
@@ -197,7 +220,8 @@ impl Camera {
             distance.max(0.12)
         });
         let (mut azimuth, mut elevation) = (0_i32, 0_i32);
-        for (&pressed, &(_, horizontal, vertical)) in self.orbit_keys.iter().zip(&ORBIT_DIRECTIONS) {
+        for ((&letter, &number), &(_, horizontal, vertical)) in self.orbit_keys.iter().zip(&self.numpad_orbit).zip(&ORBIT_DIRECTIONS) {
+            let pressed = letter || number;
             if pressed {
                 azimuth += horizontal;
                 elevation += vertical;
@@ -217,21 +241,23 @@ impl Camera {
         self.position = std::array::from_fn(|i| self.orbit_center[i] - axes[2][i] * radius);
     }
 
-    pub fn update(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection) {
+    pub fn update(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection, fast: bool) {
         if let Some(frame) = framing {
             let blend = if self.orbit_radius.is_some() { 1.0 - (-8.0 * dt).exp() } else { 1.0 };
             for (center, target) in self.orbit_center.iter_mut().zip(frame.center) {
                 *center += (target - *center) * blend;
             }
         }
+        let movement_dt = dt * if fast { FAST_MOVEMENT } else { 1.0 };
         if self.orbiting() {
-            self.orbit(dt, framing, projection);
+            self.orbit(movement_dt, framing, projection);
+            self.advance_forward(movement_dt);
         } else if self.following {
             if let Some(frame) = framing {
                 self.ease_to(frame.position(self.axes, projection.clip_per_unit), dt);
             }
         } else {
-            self.advance(dt);
+            self.advance(movement_dt);
         }
     }
 
@@ -240,6 +266,18 @@ impl Camera {
         let right = (self.keys[1] as i32 - self.keys[0] as i32) as f32 * speed;
         let down = (self.keys[3] as i32 - self.keys[2] as i32) as f32 * speed;
         self.translate(right, down, 0.0);
+        self.advance_forward(dt);
+    }
+
+    fn advance_forward(&mut self, dt: f32) {
+        let forward = (self.keys[4] as i32 - self.keys[5] as i32) as f32 * dt * 0.7;
+        if let Some(radius) = self.orbit_radius {
+            let next = (radius - forward).max(0.12);
+            self.translate(0.0, 0.0, radius - next);
+            self.orbit_radius = Some(next);
+        } else {
+            self.translate(0.0, 0.0, forward);
+        }
     }
 
     pub fn move_pointer(&mut self, position: PhysicalPosition<f64>) {
@@ -262,4 +300,48 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 fn unit(vector: [f32; 3]) -> [f32; 3] {
     let length = dot(vector, vector).sqrt();
     vector.map(|component| component / length)
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn numpad_orbit_matches_letters_and_independent_releases() {
+        let mut camera = Camera::new(5.0);
+        camera.set_orbit_key("q", true);
+        camera.set_numpad_key(KeyCode::Numpad7, true);
+        camera.set_orbit_key("q", false);
+        assert!(camera.orbiting());
+        assert!(camera.numpad_orbit[4]);
+        camera.set_numpad_key(KeyCode::Numpad7, false);
+        assert!(!camera.orbiting());
+    }
+
+    #[test]
+    fn shift_triples_keyboard_and_wheel_movement() {
+        let projection = Projection::new([960.0, 640.0]);
+        let mut normal = Camera::new(5.0);
+        let mut fast = Camera::new(5.0);
+        normal.set_numpad_key(KeyCode::Numpad5, true);
+        fast.set_numpad_key(KeyCode::Numpad5, true);
+        normal.update(1.0, None, projection, false);
+        fast.update(1.0, None, projection, true);
+        assert!(((fast.position[2] + 5.0) - 3.0 * (normal.position[2] + 5.0)).abs() < 1e-5);
+        normal.scroll(MouseScrollDelta::LineDelta(0.0, 1.0), false);
+        fast.scroll(MouseScrollDelta::LineDelta(0.0, 1.0), true);
+        assert!(((fast.position[2] + 5.0) - 3.0 * (normal.position[2] + 5.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn numpad_forward_and_backward_move_camera() {
+        let mut camera = Camera::new(5.0);
+        camera.set_numpad_key(KeyCode::Numpad5, true);
+        camera.advance(1.0);
+        assert!(camera.position[2] > -5.0);
+        camera.set_numpad_key(KeyCode::Numpad5, false);
+        camera.set_numpad_key(KeyCode::Numpad0, true);
+        camera.advance(1.0);
+        assert!((camera.position[2] + 5.0).abs() < 1e-5);
+    }
 }

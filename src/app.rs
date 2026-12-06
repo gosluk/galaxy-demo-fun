@@ -64,6 +64,7 @@ impl App {
         if event.repeat { return; }
         if let PhysicalKey::Code(code) = event.physical_key {
             self.camera.set_arrow_key(code, pressed);
+            self.camera.set_numpad_key(code, pressed);
         }
         let character = match &event.logical_key {
             Key::Character(value) => value.as_str(),
@@ -79,7 +80,7 @@ impl App {
                 return;
             }
         }
-        if event.physical_key == PhysicalKey::Code(KeyCode::Space) {
+        if event.physical_key == PhysicalKey::Code(KeyCode::KeyP) {
             self.accrue_playback(Instant::now());
             let steps = if self.modifiers.shift_key() { 1000 } else { 100 };
             self.warp_steps = self.warp_steps.saturating_add(steps);
@@ -87,7 +88,7 @@ impl App {
             self.update_window_title();
             return;
         }
-        if event.physical_key == PhysicalKey::Code(KeyCode::KeyP) {
+        if event.physical_key == PhysicalKey::Code(KeyCode::Space) {
             self.accrue_playback(Instant::now());
             self.paused = !self.paused;
             self.update_window_title();
@@ -119,7 +120,7 @@ impl App {
                 if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => target.exit(),
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(event),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::MouseWheel { delta, .. } => self.camera.scroll(delta),
+            WindowEvent::MouseWheel { delta, .. } => self.camera.scroll(delta, self.modifiers.shift_key()),
             WindowEvent::Resized(size) => {
                 self.drawable = size.width != 0 && size.height != 0;
                 self.redraw_requested = None;
@@ -152,7 +153,7 @@ impl App {
             ));
         } else {
             self.window.set_title(if self.paused {
-                "GALAXY // GPU — paused (P to resume)"
+                "GALAXY // GPU — paused (Space to resume)"
             } else {
                 WINDOW_TITLE
             });
@@ -246,7 +247,7 @@ impl App {
         } else {
             None
         };
-        self.camera.update(dt, framing, projection);
+        self.camera.update(dt, framing, projection, self.modifiers.shift_key());
         if let Err(err) = self.renderer.render(
             &self.window,
             self.camera.view(),

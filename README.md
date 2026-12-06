@@ -12,7 +12,7 @@ cargo run --release -- --scenario base --impact 0.85
 cargo run --release -- --scenario base --star-lifetime 7200
 ```
 
-Choose a scenario at launch with `--scenario <name>`. Without that flag, the startup window opens with `base` preselected. Select a scenario to see its settings. Use **Previous / Next** or **Page Up / Page Down** for additional pages. Click a value or press **Tab** to edit, or use **− / +** for bounded adjustments and choices. Edits stay with their scenario while the picker is open. **Reset defaults** restores the active scenario or the shared settings, depending on the tab.
+Choose a scenario at launch with `--scenario <name>`. Without that flag, the startup window opens with `base` preselected. Select a scenario to see its settings. Use **Previous / Next** or **Page Up / Page Down** for additional pages. Click a value or press **Tab** to edit, or use **− / +** for bounded adjustments and choices. Edits stay with their scenario while the picker is open. **Reset defaults** restores the active scenario or the shared settings, depending on the tab. **Save** stores the selected scenario and shared starting settings in `~/.config/galaxy-demo/starting-setup.txt` (or under `$XDG_CONFIG_HOME`); **Load** restores that setup after validation. Saving replaces the previous saved setup.
 
 The **Shared settings** tab has star lifetime, magnetic strength, and distant-object removal. **Delete beyond (simulation units)** is always visible; editing it selects **Custom distance** and overrides the deletion distance for any scenario. Particles, stars, neutron stars, black holes, and dark matter farther than this distance from the system's center of mass are removed. **Scenario default** uses the selected scenario's normal distance (shown in the field), and **Keep all** disables deletion. Custom distances must be positive, within the displayed numeric range. A lifetime multiplier of 2 gives twice the usual lifetime for each star's mass and fuel. **Keyboard shortcuts** lists the controls for the simulation. Click **Start simulation** or press **Enter** to launch, or press **Escape** to exit the picker. If a value is incomplete or out of range, the picker opens the page with the field to correct. Launch flags prefill their corresponding settings when the picker is open. Run `--list-scenarios` or `--help` for command-line options.
 
@@ -38,13 +38,13 @@ The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera,
 
 On Linux, the demo starts at CPU nice +10 and uses Vulkan's low-priority GPU queue when the driver supports it. Startup logs report the active settings. The demo gives the GPU a 2–16 ms idle gap between submissions, including during fast-forward and when a driver uses its default queue priority.
 
-Hold `A` or `D` to orbit the center of mass left or right, and `W` or `S` to orbit above or below. `Q` and `E` orbit up-left and up-right. `Z` and `C` orbit down-left and down-right. All eight directions can make continuous full loops while the camera points toward the center.
+Hold `A` or `D` to orbit the center of mass left or right, and `W` or `S` to orbit above or below. `Q` and `E` orbit up-left and up-right. `Z` and `C` orbit down-left and down-right. All eight directions can make continuous full loops while the camera points toward the center. The numeric keypad has the matching layout: `7 8 9`, `4 6`, and `1 2 3`. Hold keypad `5` or `0` to move forward or backward. Hold `Shift` to move or orbit three times faster, including with the arrow keys or mouse wheel.
 
 Press `+` to double simulation speed and `-` to halve it. The multiplier in the top right ranges from 1× to 2¹⁶× (65,536×) and starts at 1×. Fast-forward draws fewer frames and uses the freed GPU time for extra physics steps. Physics still runs at a fixed timestep. `LIMIT` appears when the GPU falls behind the requested speed.
 
-Press `P` to pause or resume the simulation. You can still move the camera while paused, and the window title shows the pause state.
+Press `Space` to pause or resume the simulation. You can still move the camera while paused, and the window title shows the pause state.
 
-Press `Space` to warp ahead by 100 physics steps or `Shift+Space` for 1,000. The title bar counts down the remaining steps while the scene stays frozen. Each press adds to any queued steps, and the pause state and playback speed are preserved.
+Press `P` to warp ahead by 100 physics steps or `Shift+P` for 1,000. The title bar counts down the remaining steps while the scene stays frozen. Each press adds to any queued steps, and the pause state and playback speed are preserved.
 
 Below the multiplier, the display lists stars, neutron stars, black holes, particles, and collisions over the past wall-clock second in one column. The particles line counts hydrogen gas parcels and nonburning star particles, including jet and impact ejecta.
 

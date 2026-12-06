@@ -1,8 +1,8 @@
 mod form;
 mod view;
 
-use crate::scenario::Scenario;
-use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use crate::scenario::{Kind, Scenario};
+use minifb::{CursorStyle, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
 use super::launch::Overrides;
 use form::{Form, Tab};
@@ -30,6 +30,7 @@ pub(super) fn choose(values: Vec<f64>, overrides: Overrides) -> Result<Option<Se
             || window.is_key_pressed(Key::NumPadEnter, KeyRepeat::No);
         for key in pressed {
             dirty = true;
+            form.status = None;
             match key {
                 Key::Key1 if ctrl => form.set_tab(Tab::Scenario),
                 Key::Key2 if ctrl => form.set_tab(Tab::Shared),
@@ -46,12 +47,20 @@ pub(super) fn choose(values: Vec<f64>, overrides: Overrides) -> Result<Option<Se
 
         let mouse_down = window.get_mouse_down(MouseButton::Left);
         if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
+            let text_field = match screen.action(&form, x as usize, y as usize) {
+                Some(Action::Focus(index, _)) => !matches!(form.fields()[index].spec.kind, Kind::Choice(_)),
+                _ => false,
+            };
+            window.set_cursor_style(if text_field { CursorStyle::Ibeam } else { CursorStyle::Arrow });
             if mouse_down && !mouse_was_down {
                 dirty = true;
-                match Screen::action(&form, x as usize, y as usize) {
+                form.status = None;
+                match screen.action(&form, x as usize, y as usize) {
                     Some(Action::Scenario(index)) => form.select(index),
                     Some(Action::Tab(tab)) => form.set_tab(tab),
-                    Some(Action::Focus(index)) => form.focus(index),
+                    Some(Action::Focus(index, cursor)) => form.focus_at(index, cursor),
+                    Some(Action::Save) => form.save(),
+                    Some(Action::Load) => form.load(),
                     Some(Action::Step(index, direction)) => form.step(index, direction),
                     Some(Action::Page(direction)) => form.turn_page(direction),
                     Some(Action::Reset) => form.reset(),
