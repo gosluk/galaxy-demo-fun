@@ -1,16 +1,18 @@
 use super::geometry::{add, dot, length, scale, seed, separation, tangent, Vector};
 
-pub(super) struct Camera {
+pub(crate) struct Camera {
     at: Vector,
     axes: [Vector; 3],
     radius: f64,
+    distance: f64,
+    pivot: Option<Vector>,
 }
 
 impl Camera {
     pub fn new(radius: f64, distance: f64) -> Self {
-        let distance = distance.min(radius);
+        let distance = distance.min(0.95 * std::f64::consts::PI * radius);
         let (at, forward) = seed([0.0, 0.0, -distance], [0.0, 0.0, 1.0], radius);
-        Self { at, axes: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], forward], radius }
+        Self { at, axes: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], forward], radius, distance, pivot: None }
     }
 
     pub fn turn(&mut self, right: f64, down: f64) {
@@ -64,16 +66,48 @@ impl Camera {
         }
     }
 
-    pub fn view(&self, at: Vector) -> Option<([f64; 3], f64)> {
-        let (direction, angle) = separation(self.at, at);
-        let norm = length(direction);
-        let distance = angle * self.radius;
-        // A point at the exact antipode has no unique viewing direction.
-        if norm < 1e-12 || distance < 0.001 {
-            return None;
+    pub fn view(&self) -> crate::camera::View {
+        crate::camera::View {
+            position: self.at.map(|x| x as f32),
+            axes: self.axes.map(|axis| axis.map(|x| x as f32)),
         }
-        let view = self.axes.map(|axis| dot(axis, direction) / norm);
-        (view[2] > 0.0).then_some((view, distance))
+    }
+
+    pub fn reset_orbit(&mut self) {
+        self.pivot = None;
+    }
+
+    pub fn update(&mut self, dt: f64, fast_dt: f64, following: bool, focus: Option<Vector>,
+        directions: Option<[f32; 2]>, movement: [f32; 3],
+    ) {
+        let [x, y, z] = movement.map(f64::from);
+        let target = focus.unwrap_or(super::geometry::ORIGIN);
+        if let Some([azimuth, elevation]) = directions {
+            let pivot = if following {
+                target
+            } else {
+                *self.pivot.get_or_insert_with(|| {
+                    super::geometry::drift(self.at, self.axes[2], 2.0_f64.min(2.9 * self.radius), self.radius).0
+                })
+            };
+            let azimuth = f64::from(azimuth);
+            let elevation = f64::from(elevation);
+            let step = fast_dt * 0.85 / azimuth.hypot(elevation).max(1.0);
+            self.orbit(pivot, azimuth * step, -elevation * step);
+            let current = separation(self.at, pivot).1 * self.radius;
+            let floor = 0.12_f64.min(0.25 * self.radius);
+            let mut shift = z.max(-(2.9 * self.radius - current).max(0.0)).min((current - floor).max(0.0));
+            if following {
+                shift = (current - self.distance) * (1.0 - (-6.0 * dt).exp());
+            }
+            self.translate(0.0, 0.0, shift);
+        } else if following {
+            self.aim(target);
+            let current = separation(self.at, target).1 * self.radius;
+            self.translate(0.0, 0.0, (current - self.distance) * (1.0 - (-6.0 * dt).exp()));
+        } else {
+            self.translate(x, y, z);
+        }
     }
 
     fn rotate_frame(&mut self, from: Vector, toward: Vector, angle: f64) {
@@ -128,9 +162,9 @@ mod tests {
         let mut camera = Camera::new(5.0, 3.0);
         for _ in 0..50 {
             camera.orbit(ORIGIN, 0.14, -0.07);
-            let (view, distance) = camera.view(ORIGIN).unwrap();
-            assert!((distance - 3.0).abs() < 1e-12);
-            assert!(view[2] > 0.99999);
+            let (direction, angle) = separation(camera.at, ORIGIN);
+            assert!((angle * camera.radius - 3.0).abs() < 1e-12);
+            assert!(dot(camera.axes[2], scale(direction, length(direction).recip())) > 0.99999);
         }
     }
 }

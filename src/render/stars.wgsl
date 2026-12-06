@@ -1,6 +1,4 @@
 @group(0) @binding(1) var<storage, read> sky: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> bodies: array<Body>;
-@group(0) @binding(3) var<storage, read> lights: array<vec4<f32>>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -43,10 +41,10 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     var world_radius = 0.0;
     if instance >= first_light {
         let index = instance - first_light;
-        let light = lights[index];
+        let light = light_view(index);
         if light.w == 0.0 { return hidden(); }
         if light.w < 0.0 { return shockwave_vertex(vertex, light); }
-        scene = light.xyz - p.camera.xyz;
+        scene = light.xyz;
         life = light.w;
         if index < p.probe_count {
             kind = SPARK;
@@ -61,14 +59,15 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         kind = SKY;
         let style = sky[instance - p.body_count];
         // Background stars represent directions at infinity.
-        scene = style.xyz;
+        scene = sky_view(style.xyz);
         color = vec3(0.38, 0.55, 1.0) * (0.42 * style.w);
         size = 1.5;
     } else {
-        let body = bodies[instance];
+        let display = display_body(instance);
+        let body = display.material;
         let radius = body.velocity_radius.w * p.inverse_reference_radius;
         if body.position_mass.w <= 0.0 || radius == 0.0 { return hidden(); }
-        scene = predicted_body_offset(body);
+        scene = body_view(display.at);
         world_radius = abs(body.velocity_radius.w);
         if body.kind == NEUTRON {
             color = vec3(0.04, 0.30, 1.0);
@@ -96,7 +95,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         }
     }
 
-    let view = world_to_view(scene);
+    let view = scene;
     let camera_z = view.z;
     if camera_z <= select(BODY_NEAR_PLANE, 0.0, background) {
         return hidden();

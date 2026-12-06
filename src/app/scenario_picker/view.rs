@@ -247,7 +247,7 @@ impl Screen {
                 self.wrapped(LEFT, 386, 620,
                     "Use spherical space with no edge. A full great-circle trip is twice the distance to the antipode. Gravity and contact physics run in a separate engine.", 18.0);
                 self.wrapped(LEFT, 448, 620,
-                    "The closed engine uses simpler models for stellar evolution, jets, magnetic deflection and contacts.", 18.0);
+                    "Both modes share the GPU renderer and controls. Closed mode follows the curvature of the universe.", 18.0);
                 return;
             }
             self.wrapped(LEFT, 359, 620,

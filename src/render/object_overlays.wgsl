@@ -1,5 +1,3 @@
-@group(0) @binding(1) var<storage, read> overlay_bodies: array<Body>;
-
 struct OverlayVertex {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
@@ -17,10 +15,10 @@ fn overlay_point(view: vec3<f32>) -> vec4<f32> {
 }
 
 fn vector_arrow(
-    vertex: u32, start: vec3<f32>, displacement: vec3<f32>, color: vec4<f32>,
+    vertex: u32, start: vec3<f32>, end: vec3<f32>, color: vec4<f32>,
 ) -> OverlayVertex {
     let tail = overlay_point(start);
-    let tip = overlay_point(start + displacement);
+    let tip = overlay_point(end);
     if vertex == 0u { return OverlayVertex(tail, color); }
     if vertex == 1u { return OverlayVertex(tip, color); }
     // Let the GPU clip the shaft crossing the near plane. Its tip is offscreen.
@@ -38,8 +36,9 @@ fn vector_arrow(
     return OverlayVertex(vec4((tip_ndc + 2.0 * wing / p.viewport) * tip.w, tip.zw), color);
 }
 
-fn spin_arrow(vertex: u32, body: Body, start: vec3<f32>) -> OverlayVertex {
-    let magnitude = length(body.spin);
+fn spin_arrow(vertex: u32, display: DisplayBody, start: vec3<f32>) -> OverlayVertex {
+    let body = display.material;
+    let magnitude = length(display.spin);
     if magnitude <= 1e-30 { return HIDDEN_OVERLAY; }
     var radius = abs(body.velocity_radius.w);
     if body.kind == NEUTRON { radius = body.base_radius; }
@@ -48,11 +47,12 @@ fn spin_arrow(vertex: u32, body: Body, start: vec3<f32>) -> OverlayVertex {
     let strength = log2(1.0 + magnitude / max(breakup, 1e-30));
     let arm = 0.09 * strength / (1.0 + strength);
     return vector_arrow(
-        vertex, start, world_to_view(body.spin * (arm / magnitude)), vec4(1.0, 0.43, 0.055, 0.70),
+        vertex, start, glyph_view(display.at, start, display.spin * (arm / magnitude)), vec4(1.0, 0.43, 0.055, 0.70),
     );
 }
 
-fn magnetic_loop(vertex: u32, body: Body, start: vec3<f32>) -> OverlayVertex {
+fn magnetic_loop(vertex: u32, display: DisplayBody, start: vec3<f32>) -> OverlayVertex {
+    let body = display.material;
     if p.magnetic_strength <= 0.0 || body.velocity_radius.w == 0.0 { return HIDDEN_OVERLAY; }
 
     var strength = compact_field_strength(body);
@@ -62,44 +62,44 @@ fn magnetic_loop(vertex: u32, body: Body, start: vec3<f32>) -> OverlayVertex {
     let scaled = log2(1.0 + strength * p.magnetic_strength);
     let visibility = scaled / (1.0 + scaled);
     let radius = 0.24 * visibility;
-    let axis = world_to_view(spin_axis(body));
-    // Rotate the meridian about the dipole axis so the lobes face the viewer.
-    let across = cross(vec3(0.0, 0.0, 1.0), axis);
-    let side = normalize(select(vec3(1.0, 0.0, 0.0), across, dot(across, across) > 1e-8));
+    let axis = glyph_axis(display);
+    let side = dipole_side(display.at, axis);
+    let across = glyph_cross(display.at, axis, side);
     let lobe = select(-1.0, 1.0, vertex < 2u * DIPOLE_SEGMENTS);
     let point = (vertex / 2u) % DIPOLE_SEGMENTS + (vertex & 1u);
-    var offset = vec3(0.0);
+    var offset = vec4(0.0);
     if point > 0u && point < DIPOLE_SEGMENTS {
         let theta = 3.14159265 * f32(point) / f32(DIPOLE_SEGMENTS);
         let sine = sin(theta);
         var meridian = side;
         if body.kind == BLACK_HOLE {
             let twist = black_hole_field_twist(body) * cos(theta);
-            meridian = cos(twist) * side + sin(twist) * cross(axis, side);
+            meridian = cos(twist) * side + sin(twist) * across;
         }
         // Dipole field lines follow r = max_r * sin(theta)^2.
         offset = radius * sine * sine * (cos(theta) * axis + lobe * sine * meridian);
     }
-    return OverlayVertex(overlay_point(start + offset), vec4(0.91, 0.18, 1.0, 0.70 * visibility));
+    return OverlayVertex(overlay_point(glyph_view(display.at, start, offset)), vec4(0.91, 0.18, 1.0, 0.70 * visibility));
 }
 
 @vertex
 fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> OverlayVertex {
-    let body = overlay_bodies[instance];
+    let display = display_body(instance);
+    let body = display.material;
     if body.position_mass.w <= 0.0 { return HIDDEN_OVERLAY; }
-    let start = world_to_view(predicted_body_offset(body));
+    let start = body_view(display.at);
     if start.z <= BODY_NEAR_PLANE { return HIDDEN_OVERLAY; }
     if vertex < SPIN_START {
-        let velocity = body.velocity_radius.xyz;
-        if all(velocity == vec3(0.0)) { return HIDDEN_OVERLAY; }
+        let velocity = display.velocity;
+        if all(velocity == vec4(0.0)) { return HIDDEN_OVERLAY; }
         // The dark-matter halo also moves, so draw its arrows faintly.
         let opacity = select(0.12, 0.60, body.velocity_radius.w != 0.0);
         return vector_arrow(
-            vertex, start, world_to_view(velocity * VELOCITY_LOOKAHEAD), vec4(0.04, 0.95, 0.83, opacity),
+            vertex, start, glyph_view(display.at, start, velocity * VELOCITY_LOOKAHEAD), vec4(0.04, 0.95, 0.83, opacity),
         );
     }
-    if vertex < MAGNETIC_START { return spin_arrow(vertex - SPIN_START, body, start); }
-    return magnetic_loop(vertex - MAGNETIC_START, body, start);
+    if vertex < MAGNETIC_START { return spin_arrow(vertex - SPIN_START, display, start); }
+    return magnetic_loop(vertex - MAGNETIC_START, display, start);
 }
 
 @fragment

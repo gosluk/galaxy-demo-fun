@@ -1,27 +1,29 @@
 use super::{
-    geometry::{add, carry, dot, drift, length, scale, separation, tangent, transport, Vector},
+    geometry::{add, carry, cross, drift, length, scale, separation, tangent, transport, Vector},
     physics::{Particle, DT},
     tree::{Source, Tree},
 };
 use crate::simulation::{BLACK_HOLE, BURNING, HYDROGEN_CLOUD, NEUTRON};
 
 const EJECTA: usize = 8;
-const MAX_JET_REACH: f64 = 0.4;
 
 pub(super) struct Matter {
-    reference_mass: f64,
+    pub(super) reference_mass: f64,
     pub reference_radius: f64,
-    capture_per_mass: f64,
-    lifetime: f64,
-    magnetic: f64,
-    capacity: usize,
+    pub(super) capture_per_mass: f64,
+    pub(super) lifetime: f64,
+    pub(super) magnetic: f64,
+    pub(super) capacity: usize,
     pub jet_rate: f64,
+    pub jet_profile: u32,
+    pub merger_first: bool,
+    pub gas_settling: bool,
     pub stellar_mass_limit: f64,
 }
 
 impl Matter {
     pub fn new(reference_mass: f64, reference_radius: f64, capture_per_mass: f64, lifetime: f64, magnetic: f64, count: usize) -> Self {
-        Self { reference_mass, reference_radius, capture_per_mass, lifetime, magnetic, capacity: count + 4096.max(count / 16), jet_rate: 0.30, stellar_mass_limit: 20.0 }
+        Self { reference_mass, reference_radius, capture_per_mass, lifetime, magnetic, capacity: count + 4096.max(count / 16), jet_rate: 0.30, jet_profile: 0, merger_first: false, gas_settling: false, stellar_mass_limit: 20.0 }
     }
 
     pub fn absorb(&self, primary: &mut Particle, secondary: &mut Particle, radius: f64) {
@@ -54,45 +56,7 @@ impl Matter {
     }
 
     pub fn deflect(&self, particles: &mut [Particle], tree: &Tree, radius: f64) {
-        if self.magnetic == 0.0 || !particles.iter().any(|p| p.kind == BLACK_HOLE || p.kind == NEUTRON) {
-            return;
-        }
-        let reach = MAX_JET_REACH.min(radius * 0.5);
-        // Read the same snapshot for every parcel so results are independent of iteration order.
-        let sources: Vec<_> = particles.iter().enumerate().filter_map(|(i, p)| {
-            let norm = length(p.spin);
-            (matches!(p.kind, BLACK_HOLE | NEUTRON) && p.activity > 0.0 && norm > 0.0)
-                .then(|| (i, p.source, p.velocity, scale(p.spin, norm.recip()), p.activity))
-        }).collect();
-        for (i, source, velocity, spin, activity) in sources {
-            tree.candidates(source.at, reach / radius, |j| {
-                if i == j { return; }
-                let parcel = &mut particles[j];
-                let charge = match parcel.kind {
-                    HYDROGEN_CLOUD => parcel.activity,
-                    BURNING => (-1.0 - parcel.activity).max(0.0),
-                    _ => 0.0,
-                };
-                if charge <= 0.0 { return; }
-                let q = parcel.source.at;
-                let toward = tangent(q, source.at);
-                let chord = length(add(q, scale(source.at, -1.0))) * radius;
-                if chord >= reach || chord <= 1e-8 { return; }
-                let radial = scale(toward, -length(toward).recip());
-                let local_spin = transport(source.at, q, spin);
-                let field = add(scale(radial, 3.0 * dot(local_spin, radial)), scale(local_spin, -1.0));
-                let field_size = length(field);
-                let axis = scale(field, field_size.recip());
-                let source_velocity = transport(source.at, q, velocity);
-                let relative = add(parcel.velocity, scale(source_velocity, -1.0));
-                let rate = field_size * 0.002 * self.magnetic * charge * activity * source.mass
-                    * (1.0 - chord / reach).powi(2) / (chord * chord + 0.0025).powf(1.5);
-                let (sin, cos) = (rate * DT).min(0.25).sin_cos();
-                let rotated = add(add(scale(relative, cos), scale(cross(q, axis, relative), sin)),
-                    scale(axis, dot(axis, relative) * (1.0 - cos)));
-                parcel.velocity = tangent(q, add(source_velocity, rotated));
-            });
-        }
+        super::magnetic::deflect(particles, tree, radius, self.reference_mass, self.magnetic);
     }
 
     pub fn evolve(&self, particles: &mut Vec<Particle>, radius: f64, step: u64) {
@@ -126,7 +90,7 @@ impl Matter {
                         p.activity = 0.0;
                         p.base_radius = self.reference_radius * ratios.min(self.stellar_mass_limit).powf(if ratios < 1.0 { 0.8 } else { 0.55 });
                         p.radius = p.base_radius;
-                        p.color = [255, 153, 90];
+                        p.appearance = [1.0, 0.6, 0.35, 1.0];
                     }
                 }
                 _ => {}
@@ -166,7 +130,6 @@ impl Matter {
         p.spin = scale(p.spin, 0.52);
         p.kind = if p.source.mass >= 2.4 * self.reference_mass { BLACK_HOLE } else { NEUTRON };
         p.radius = if p.kind == BLACK_HOLE { self.capture_per_mass * p.source.mass } else { 0.10 * self.reference_radius };
-        p.color = if p.kind == BLACK_HOLE { [181, 118, 255] } else { [109, 173, 255] };
         p.activity = 1.0;
     }
 
@@ -181,8 +144,8 @@ impl Matter {
             output.push(Particle {
                 source: Source { at, mass }, velocity: carry(from, direction, velocity, offset, radius),
                 radius: body_radius, kind: if jet { BURNING } else { HYDROGEN_CLOUD },
-                color: if jet { [255, 80, 40] } else { [109, 47, 33] },
-                spin: [0.0; 4], hydrogen: 1.0, activity: if jet { -2.0 } else { 1.0 }, base_radius: body_radius,
+                appearance: if jet { [1.0, 0.52, 0.33, 2.2] } else { [1.0, 0.45, 0.22, 1.0] },
+                spin: [0.0; 4], hydrogen: 1.0, activity: if jet { -2.0 } else { 1.0 }, base_radius: body_radius, burst_pending: 0,
             });
         }
     }
@@ -198,25 +161,16 @@ fn random_unit(mut seed: u64) -> f64 {
     ((seed ^ (seed >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
 }
 
-fn cross(q: Vector, a: Vector, b: Vector) -> Vector {
-    // The 4D determinant gives the oriented 3D cross product in q's tangent space.
-    let det = |i: usize, j: usize, k: usize| {
-        q[i] * (a[j] * b[k] - a[k] * b[j]) - q[j] * (a[i] * b[k] - a[k] * b[i])
-            + q[k] * (a[i] * b[j] - a[j] * b[i])
-    };
-    [det(1, 2, 3), -det(0, 2, 3), det(0, 1, 3), -det(0, 1, 2)]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation_bounded::geometry::ORIGIN;
+    use crate::simulation_bounded::geometry::{dot, ORIGIN};
 
     fn star() -> Particle {
         Particle {
             source: Source { at: ORIGIN, mass: 5.0 }, velocity: [0.0; 4], radius: 0.001,
-            kind: BURNING, color: [255; 3], spin: [0.0, 1.0, 0.0, 0.0],
-            hydrogen: 1e-6, activity: 1.0, base_radius: 0.001,
+            kind: BURNING, appearance: [1.0; 4], spin: [0.0, 1.0, 0.0, 0.0],
+            hydrogen: 1e-6, activity: 1.0, base_radius: 0.001, burst_pending: 0,
         }
     }
 

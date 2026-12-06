@@ -110,6 +110,29 @@ pub(super) fn pair_acceleration(at: Vector, other: Vector, mass: f64, radius: f6
     scale(direction, coefficient)
 }
 
+pub(super) fn cross(q: Vector, a: Vector, b: Vector) -> Vector {
+    // The 4D determinant gives the oriented 3D cross product in q's tangent space.
+    let det = |i: usize, j: usize, k: usize| {
+        q[i] * (a[j] * b[k] - a[k] * b[j]) - q[j] * (a[i] * b[k] - a[k] * b[i])
+            + q[k] * (a[i] * b[j] - a[j] * b[i])
+    };
+    [det(1, 2, 3), -det(0, 2, 3), det(0, 1, 3), -det(0, 1, 2)]
+}
+
+// Build a deterministic right-handed pair in the tangent space.
+pub(super) fn basis(at: Vector) -> (Vector, Vector) {
+    let mut axes = [0, 1, 2, 3];
+    axes.sort_by(|&a, &b| at[a].abs().total_cmp(&at[b].abs()));
+    let mut x = [0.0; 4];
+    let mut y = [0.0; 4];
+    x[axes[0]] = 1.0;
+    y[axes[1]] = 1.0;
+    let x = tangent(at, x);
+    let x = scale(x, length(x).recip());
+    let y = tangent(x, tangent(at, y));
+    (x, scale(y, length(y).recip()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

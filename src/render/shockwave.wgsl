@@ -8,7 +8,7 @@ fn shockwave_radius(life: f32) -> f32 {
 }
 
 fn shockwave_vertex(vertex: u32, light: vec4<f32>) -> VertexOut {
-    let center = world_to_view(light.xyz - p.camera.xyz);
+    let center = light.xyz;
     let life = -light.w;
     let radius = shockwave_radius(life);
     if center.z + radius <= BODY_NEAR_PLANE { return hidden(); }

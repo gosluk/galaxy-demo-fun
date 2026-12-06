@@ -1,8 +1,10 @@
+mod controls;
 mod frame_pacing;
 mod launch;
 mod scenario_picker;
 
 use crate::{camera::Camera, render::Renderer, simulation::{InitialScene, Playback}};
+use controls::Action;
 use frame_pacing::{FramePacing, GpuPacing};
 use launch::Launch;
 use std::{error::Error, sync::Arc, time::{Duration, Instant}};
@@ -10,7 +12,7 @@ use winit::{
     dpi::PhysicalSize,
     event::{ElementState, Event, MouseButton, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget},
-    keyboard::{Key, KeyCode, ModifiersState, PhysicalKey},
+    keyboard::{Key, ModifiersState, PhysicalKey},
     window::{Window, WindowBuilder},
 };
 
@@ -21,6 +23,7 @@ const WINDOW_TITLE: &str = "GALAXY // GPU — drag to look, ESC to exit";
 
 struct App {
     window: Arc<Window>,
+    title: &'static str,
     renderer: Renderer,
     camera: Camera,
     started: Instant,
@@ -40,17 +43,22 @@ struct App {
 }
 
 impl App {
-    fn new(event_loop: &EventLoop<()>, scene: InitialScene, camera_distance: f32) -> Result<Self, Box<dyn Error>> {
+    fn new(event_loop: &EventLoop<()>, scene: InitialScene, camera_distance: f32, closed: Option<crate::simulation_bounded::Universe>) -> Result<Self, Box<dyn Error>> {
+        let (camera, title) = if let Some(geometry) = &closed {
+            (Camera::new_closed(camera_distance, geometry.radius), "GALAXY // GPU — Closed universe")
+        } else {
+            (Camera::new(camera_distance), WINDOW_TITLE)
+        };
         let window = Arc::new(WindowBuilder::new()
-            .with_title(WINDOW_TITLE)
+            .with_title(title)
             .with_inner_size(PhysicalSize::new(960, 640))
             .build(event_loop)?);
-        let renderer = pollster::block_on(Renderer::new(window.clone(), &scene))?;
+        let renderer = pollster::block_on(Renderer::new(window.clone(), &scene, closed))?;
         let refresh_hz = window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz())
             .filter(|&rate| rate > 0).map_or(60.0, |rate| f64::from(rate) / 1000.0);
         let now = Instant::now();
         Ok(Self {
-            window, renderer, camera: Camera::new(camera_distance), started: now, last_frame: now, last_tick: now,
+            window, title, renderer, camera, started: now, last_frame: now, last_tick: now,
             time_multiplier: 1.0, paused: false, playback: Playback::default(),
             modifiers: ModifiersState::empty(), warp_steps: 0, warp_title_steps: 0,
             pacing: FramePacing::new(Duration::from_secs_f64(refresh_hz.recip())),
@@ -59,66 +67,55 @@ impl App {
         })
     }
 
-    fn handle_key(&mut self, event: winit::event::KeyEvent) {
-        let pressed = event.state == ElementState::Pressed;
+    fn handle_key(&mut self, event: winit::event::KeyEvent, target: &EventLoopWindowTarget<()>) {
         if event.repeat { return; }
-        if let PhysicalKey::Code(code) = event.physical_key {
-            self.camera.set_arrow_key(code, pressed);
-            self.camera.set_numpad_key(code, pressed);
-        }
+        let pressed = event.state == ElementState::Pressed;
+        let physical = match event.physical_key {
+            PhysicalKey::Code(code) => Some(code),
+            _ => None,
+        };
         let character = match &event.logical_key {
             Key::Character(value) => value.as_str(),
             _ => "",
         };
-        if !character.is_empty() {
-            self.camera.set_orbit_key(character, pressed);
-        }
+        self.camera.set_key(physical, character, pressed);
         if !pressed { return; }
-        if let PhysicalKey::Code(code) = event.physical_key {
-            if self.renderer.toggle_object_overlay(code) {
+
+        match controls::action(physical, character, self.modifiers.shift_key()) {
+            Some(Action::Exit) => target.exit(),
+            Some(Action::Show(overlay)) => {
+                self.renderer.toggle_object_overlay(overlay);
                 self.pacing.redraw();
-                return;
             }
-        }
-        if event.physical_key == PhysicalKey::Code(KeyCode::KeyP) {
-            self.accrue_playback(Instant::now());
-            let steps = if self.modifiers.shift_key() { 1000 } else { 100 };
-            self.warp_steps = self.warp_steps.saturating_add(steps);
-            self.redraw_requested = None;
-            self.update_window_title();
-            return;
-        }
-        if event.physical_key == PhysicalKey::Code(KeyCode::Space) {
-            self.accrue_playback(Instant::now());
-            self.paused = !self.paused;
-            self.update_window_title();
-            self.pacing.redraw();
-            return;
-        }
-        if event.physical_key == PhysicalKey::Code(KeyCode::KeyF) {
-            self.camera.toggle_follow();
-            return;
-        }
-        let new_multiplier = if character == "+" || event.physical_key == PhysicalKey::Code(KeyCode::NumpadAdd) {
-            (self.time_multiplier * 2.0).min(MAX_TIME_MULTIPLIER)
-        } else if character == "-" || event.physical_key == PhysicalKey::Code(KeyCode::NumpadSubtract) {
-            (self.time_multiplier * 0.5).max(1.0)
-        } else {
-            self.time_multiplier
-        };
-        if new_multiplier != self.time_multiplier {
-            self.accrue_playback(Instant::now());
-            self.time_multiplier = new_multiplier;
-            self.pacing.redraw();
+            Some(Action::Warp(steps)) => {
+                self.accrue_playback(Instant::now());
+                self.warp_steps = self.warp_steps.saturating_add(steps);
+                self.redraw_requested = None;
+                self.update_window_title();
+            }
+            Some(Action::Pause) => {
+                self.accrue_playback(Instant::now());
+                self.paused = !self.paused;
+                self.update_window_title();
+                self.pacing.redraw();
+            }
+            Some(Action::Follow) => self.camera.toggle_follow(),
+            Some(Action::Speed(factor)) => {
+                let multiplier = (self.time_multiplier * factor).clamp(1.0, MAX_TIME_MULTIPLIER);
+                if multiplier != self.time_multiplier {
+                    self.accrue_playback(Instant::now());
+                    self.time_multiplier = multiplier;
+                    self.pacing.redraw();
+                }
+            }
+            None => {}
         }
     }
 
     fn handle_window_event(&mut self, event: WindowEvent, target: &EventLoopWindowTarget<()>) {
         match event {
             WindowEvent::CloseRequested => target.exit(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && event.physical_key == PhysicalKey::Code(KeyCode::Escape) => target.exit(),
-            WindowEvent::KeyboardInput { event, .. } => self.handle_key(event),
+            WindowEvent::KeyboardInput { event, .. } => self.handle_key(event, target),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::MouseWheel { delta, .. } => self.camera.scroll(delta, self.modifiers.shift_key()),
             WindowEvent::Resized(size) => {
@@ -148,15 +145,14 @@ impl App {
         if self.warp_steps > 0 {
             let pause = if self.paused { " (paused)" } else { "" };
             self.window.set_title(&format!(
-                "GALAXY // GPU — Time warp · {} steps left{pause}",
-                self.warp_steps,
+                "{} · Time warp · {} steps left{pause}", self.title, self.warp_steps,
             ));
         } else {
-            self.window.set_title(if self.paused {
-                "GALAXY // GPU — paused (Space to resume)"
+            if self.paused {
+                self.window.set_title(&format!("{} · paused (Space to resume)", self.title));
             } else {
-                WINDOW_TITLE
-            });
+                self.window.set_title(self.title);
+            }
         }
     }
 
@@ -171,10 +167,22 @@ impl App {
         if self.paused { 1.0 } else { self.time_multiplier }
     }
 
+    fn physics_ready(&mut self, target: &EventLoopWindowTarget<()>) -> bool {
+        match self.renderer.gpu_idle() {
+            Ok(idle) => idle,
+            Err(error) => {
+                eprintln!("Simulation failed: {error}");
+                target.exit();
+                false
+            }
+        }
+    }
+
     fn tick(&mut self, target: &EventLoopWindowTarget<()>) {
         let now = Instant::now();
         self.accrue_playback(now);
-        if let Some(wake) = self.gpu_pacing.wait_until(now, self.renderer.gpu_idle()) {
+        let idle = self.physics_ready(target);
+        if let Some(wake) = self.gpu_pacing.wait_until(now, idle) {
             target.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
         }
@@ -202,7 +210,11 @@ impl App {
         }
 
         if warping || step_ready {
-            self.renderer.step((now - self.started).as_secs_f32(), self.camera.tracking_mass());
+            if let Err(error) = self.renderer.step((now - self.started).as_secs_f32(), self.camera.tracking_mass(), self.warp_steps <= 1) {
+                eprintln!("Simulation failed: {error}");
+                target.exit();
+                return;
+            }
             if warping {
                 self.warp_steps -= 1;
                 if self.warp_steps == 0 {
@@ -232,28 +244,31 @@ impl App {
         let now = Instant::now();
         if self.warp_steps > 0 || !self.drawable || self.occluded
             || !self.pacing.draw_due(now, self.frame_multiplier(), !self.paused && self.playback.step_ready())
-            || self.gpu_pacing.wait_until(now, self.renderer.gpu_idle()).is_some()
         {
             return;
         }
+        let idle = self.physics_ready(target);
+        if self.gpu_pacing.wait_until(now, idle).is_some() { return; }
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
         self.pacing.drew(now);
         let time = now.duration_since(self.started).as_secs_f32();
         let tracking_mass = self.camera.tracking_mass();
         let projection = self.renderer.projection();
+        let focus = self.renderer.closed_focus();
         let framing = if tracking_mass {
             self.renderer.follow_framing(time)
         } else {
             None
         };
-        self.camera.update(dt, framing, projection, self.modifiers.shift_key());
+        self.camera.update(dt, framing, projection, self.modifiers.shift_key(), focus);
         if let Err(err) = self.renderer.render(
             &self.window,
             self.camera.view(),
             self.playback.prediction(),
             self.time_multiplier,
             self.camera.following(),
+            time,
         ) {
             eprintln!("Rendering failed: {err}");
             target.exit();
@@ -264,7 +279,7 @@ impl App {
 }
 
 pub fn run() -> Result<(), Box<dyn Error>> {
-    let (scene, camera_distance) = match Launch::parse(std::env::args().skip(1))? {
+    let (scene, camera_distance, closed) = match Launch::parse(std::env::args().skip(1))? {
         Launch::Help => {
             launch::print_help();
             return Ok(());
@@ -285,12 +300,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             #[cfg(target_os = "linux")]
             lower_cpu_priority();
             let mut scene = scenario.initial_scene(&values)?;
-            if let Some(distance) = antipode {
-                return crate::simulation_bounded::run(
-                    scene, distance, scenario, &values,
-                    overrides.star_lifetime, overrides.magnetic_strength,
-                );
-            }
+            let closed = antipode.map(|distance| crate::simulation_bounded::initialize(
+                &scene, distance, scenario, &values, overrides.star_lifetime, overrides.magnetic_strength,
+            ));
             if let Some(star_retention) = overrides.star_retention {
                 scene.star_retention = star_retention;
             }
@@ -300,11 +312,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             if let Some(scale) = overrides.magnetic_strength {
                 scene.set_magnetic_strength(scale);
             }
-            (scene, scenario.camera_distance)
+            (scene, scenario.camera_distance, closed)
         }
     };
     let event_loop = EventLoop::new()?;
-    let mut app = App::new(&event_loop, scene, camera_distance)?;
+    let mut app = App::new(&event_loop, scene, camera_distance, closed)?;
     event_loop.run(move |event, target| match event {
         Event::WindowEvent { window_id, event } if window_id == app.window.id() => app.handle_window_event(event, target),
         Event::AboutToWait => app.tick(target),

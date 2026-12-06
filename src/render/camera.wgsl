@@ -12,6 +12,9 @@ struct Params {
     inverse_reference_radius: f32,
     probe_count: u32,
     magnetic_strength: f32,
+    universe_radius: f32,
+    light_base: u32,
+    step: u32,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 
@@ -21,6 +24,9 @@ fn world_to_view(offset: vec3<f32>) -> vec3<f32> {
     return vec3(dot(offset, p.right.xyz), dot(offset, p.down.xyz), dot(offset, p.forward.xyz));
 }
 
-fn predicted_body_offset(body: Body) -> vec3<f32> {
-    return body.position_mass.xyz + body.velocity_radius.xyz * p.prediction - p.camera.xyz;
+struct DisplayBody {
+    at: vec4<f32>,
+    velocity: vec4<f32>,
+    spin: vec4<f32>,
+    material: Body,
 }

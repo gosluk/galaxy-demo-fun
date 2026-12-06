@@ -63,6 +63,14 @@ impl Telemetry {
         (self.stats, self.recent)
     }
 
+    pub fn record_if_due(&mut self, time: f32, stats: CollisionStats) {
+        if time - self.requested_at >= SAMPLE_INTERVAL {
+            self.requested_at = time;
+            self.stats = stats;
+            self.recent = self.history.record(time, stats.resolved);
+        }
+    }
+
     pub fn target_if_due(&self, time: f32) -> Option<&wgpu::Buffer> {
         (self.pending.is_none() && time - self.requested_at >= SAMPLE_INTERVAL).then_some(&self.buffer)
     }

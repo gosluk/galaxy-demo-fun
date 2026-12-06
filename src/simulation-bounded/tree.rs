@@ -19,16 +19,6 @@ struct Node {
     reach: f64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(super) struct GpuNode {
-    low: [f32; 4],
-    high: [f32; 4],
-    center: [f32; 4],
-    range: [u32; 4],
-    properties: [f32; 4],
-}
-
 pub(super) struct Tree {
     nodes: Vec<Node>,
     order: Vec<usize>,
@@ -44,7 +34,10 @@ impl Tree {
     }
 
     pub fn acceleration(&self, index: usize, sources: &[Source], radius: f64, opening: f64) -> Vector {
-        let at = sources[index].at;
+        self.field(sources[index].at, Some(index), sources, radius, opening)
+    }
+
+    pub fn field(&self, at: Vector, excluded: Option<usize>, sources: &[Source], radius: f64, opening: f64) -> Vector {
         let softening_squared = (f64::from(crate::simulation::SOFTENING) / radius).min(0.15).powi(2);
         let opening_squared = opening * opening;
         let mut sum = [0.0; 4];
@@ -52,7 +45,7 @@ impl Tree {
         while let Some(node) = self.nodes.get(cursor) {
             if node.next == cursor + 1 {
                 for &other in &self.order[node.start..node.end] {
-                    if index != other {
+                    if excluded != Some(other) {
                         let source = sources[other];
                         sum = add(sum, pair_acceleration(at, source.at, source.mass, radius));
                     }
@@ -74,17 +67,6 @@ impl Tree {
             }
         }
         sum
-    }
-
-    pub fn gpu_data(&self) -> (Vec<GpuNode>, Vec<u32>) {
-        let nodes = self.nodes.iter().enumerate().map(|(i, node)| GpuNode {
-            low: node.low.map(|x| x as f32),
-            high: node.high.map(|x| x as f32),
-            center: node.center.at.map(|x| x as f32),
-            range: [node.start as u32, node.end as u32, node.next as u32, u32::from(node.next == i + 1)],
-            properties: [node.center.mass as f32, node.diameter as f32, 0.0, 0.0],
-        }).collect();
-        (nodes, self.order.iter().map(|&i| i as u32).collect())
     }
 
     pub fn set_reaches(&mut self, reaches: &[f64]) {

@@ -66,7 +66,11 @@ Check **Closed universe** in **Shared settings** before starting. The **Distance
 cargo run --release --locked -- --scenario magnetar-ejecta --closed-universe --antipode-distance 6
 ```
 
-The closed engine maps each scenario onto a fixed 3-sphere and uses geodesic motion and softened spherical gravity. Very small universes can fold the initial scene around the antipode and change its starting geometry. The engine has its own simplified stellar evolution, jets, magnetic deflection, accretion, and rebounds. The standard scenarios keep their seeded population sizes. Large closed runs can advance slowly, especially on the CPU fallback, and the title shows completed physics steps. The camera supports the same navigation and playback keys, with **F** keeping the large mass concentration in view.
+The closed engine maps each scenario onto a fixed 3-sphere. Very small universes can fold the initial scene around the antipode and change its starting geometry. WGSL computes gravity, movement, magnetic forces, swept encounters, gas settling, stellar evolution, and jets. Velocities and spins travel along geodesics, and close encounters are resolved in a local tangent frame. The gas neighborhood sampling and collision outcomes are adapted to curved space.
+
+The selected wgpu compute adapter also builds the spatial hierarchy and gravity mesh, finds magnetic sources, and compacts the body list for the next step. The simulation keeps body state on the adapter after startup. The closed and Cartesian modes share the resizable GPU renderer, HUD, and controls. The renderer draws directly from the GPU body buffer with a spherical camera projection for the closed universe. Software Vulkan runs the same shaders on the CPU. Set `GALAXY_CLOSED_CPU=1` to use the separate CPU reference implementation.
+
+Press **F1** for cyan velocity arrows, **F2** for amber spin arrows, and **F3** for purple magnetic field lines. The same overlays trace the curved motion and field geometry in closed mode. **F** follows the main mass concentration.
 
 ## The stellar cycle
 

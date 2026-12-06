@@ -1,11 +1,12 @@
 use super::geometry::{add, carry, dot, drift, length, scale, seed, separation, tangent, transport, Vector, ORIGIN};
 use super::tree::{Source, Tree};
-use super::gpu::GravityGpu;
-use crate::simulation::{Body, BLACK_HOLE, HYDROGEN_CLOUD, NEUTRON};
+#[cfg(test)]
+use super::gpu::GpuSimulation;
+use crate::simulation::{Body, BLACK_HOLE, BURNING, HYDROGEN_CLOUD};
 use super::matter::Matter;
 
 pub(super) const DT: f64 = 1.0 / 30.0;
-const OPENING: f64 = 0.55;
+pub(super) const OPENING: f64 = 0.55;
 
 #[derive(Clone, Copy)]
 pub(super) struct Particle {
@@ -13,34 +14,27 @@ pub(super) struct Particle {
     pub velocity: Vector,
     pub radius: f64,
     pub kind: u32,
-    pub color: [u8; 3],
+    pub appearance: [f32; 4],
     pub spin: Vector,
     pub hydrogen: f64,
     pub activity: f64,
     pub base_radius: f64,
+    pub burst_pending: u32,
 }
 
 impl Particle {
-    fn from_body(body: Body, radius: f64, reference_radius: f64) -> Self {
+    fn from_body(body: Body, radius: f64) -> Self {
         let [x, y, z, mass] = body.position_mass.map(f64::from);
         let [vx, vy, vz, contact] = body.velocity_radius.map(f64::from);
         let (at, velocity) = seed([x, y, z], [vx, vy, vz], radius);
-        let color = match body.kind {
-            BLACK_HOLE => [181, 118, 255],
-            NEUTRON => [109, 173, 255],
-            HYDROGEN_CLOUD => [85, 31, 26],
-            _ => {
-                let heat = ((contact / reference_radius - 0.35) / 1.15).clamp(0.0, 1.0);
-                [255, (98.0 + heat * 157.0) as u8, (61.0 + heat * 194.0) as u8]
-            }
-        };
         let [sx, sy, sz] = body.spin.map(f64::from);
         let spin = carry(ORIGIN, [x, y, z, 0.0], [sx, sy, sz, 0.0], 1.0, radius);
         Self {
             source: Source { at, mass }, velocity, radius: contact.abs(), kind: body.kind,
-            color: if contact == 0.0 { [0; 3] } else { color },
+            appearance: body.appearance,
             spin, hydrogen: f64::from(body.hydrogen), activity: f64::from(body.activity),
             base_radius: f64::from(body.base_radius),
+            burst_pending: body.burst_pending,
         }
     }
 
@@ -50,44 +44,79 @@ impl Particle {
     }
 }
 
-pub(super) struct Universe {
+#[cfg(test)]
+pub(super) struct Snapshot {
     pub particles: Vec<Particle>,
+    pub target: Option<Vector>,
+}
+
+pub(super) fn focus(particles: &[Particle]) -> Option<Vector> {
+    let mut sum = [0.0; 4];
+    let mut mass = 0.0;
+    for p in particles {
+        sum = add(sum, scale(p.source.at, p.source.mass));
+        mass += p.source.mass;
+    }
+    let norm = length(sum);
+    (norm > 0.25 * mass).then(|| scale(sum, norm.recip()))
+}
+
+pub(crate) struct Universe {
+    pub(super) particles: Vec<Particle>,
     pub radius: f64,
-    pub steps: u64,
+    pub(super) steps: u64,
     workers: usize,
-    gpu: Option<GravityGpu>,
-    matter: Matter,
+    #[cfg(test)]
+    gpu: Option<GpuSimulation>,
+    pub(super) matter: Matter,
 }
 
 impl Universe {
-    pub fn new(bodies: Vec<Body>, radius: f64, matter: Matter) -> Self {
-        let particles = bodies.into_iter().filter(|body| body.position_mass[3] > 0.0)
-            .map(|body| Particle::from_body(body, radius, matter.reference_radius)).collect();
+    pub(super) fn new(bodies: &[Body], radius: f64, matter: Matter) -> Self {
+        let particles = bodies.iter().copied().filter(|body| body.position_mass[3] > 0.0)
+            .map(|body| Particle::from_body(body, radius)).collect();
         let workers = std::thread::available_parallelism().map_or(1, usize::from).min(12);
-        Self { particles, radius, steps: 0, workers, gpu: None, matter }
+        Self { particles, radius, steps: 0, workers, #[cfg(test)] gpu: None, matter }
     }
 
-    pub fn start_gpu(&mut self) {
-        if self.particles.len() >= 4096 {
-            self.gpu = pollster::block_on(GravityGpu::new(false));
-        }
+    #[cfg(test)]
+    fn start_gpu(&mut self) -> Result<(), String> {
+        let mut gpu = pollster::block_on(GpuSimulation::new())?
+            .ok_or("Closed universe needs a compute adapter with eight storage buffer bindings")?;
+        gpu.seed(&self.particles, &self.matter)
+            .ok_or("Closed universe could not allocate the scene on the compute adapter")?;
+        self.particles = Vec::new();
+        self.gpu = Some(gpu);
+        Ok(())
     }
 
-    pub fn step(&mut self) {
+    #[cfg(test)]
+    fn advance(&mut self, snapshot: bool) -> Result<Option<Snapshot>, String> {
+        let particles = if let Some(gpu) = &mut self.gpu {
+            gpu.advance(self.radius, OPENING, &self.matter, self.steps, snapshot)
+                .ok_or("Closed universe compute failed while updating the scene")?
+        } else {
+            self.step_reference();
+            snapshot.then(|| Snapshot { particles: self.particles.clone(), target: focus(&self.particles) })
+        };
+        self.steps += 1;
+        Ok(particles)
+    }
+
+    pub(super) fn step_reference(&mut self) {
         let sources: Vec<_> = self.particles.iter().map(|particle| particle.source).collect();
         let mut tree = Tree::new(&sources);
         let radius = self.radius;
-        let accelerated = self.gpu.as_mut().and_then(|gpu| gpu.accelerations(&sources, &tree, radius, OPENING));
-        if accelerated.is_none() && self.gpu.take().is_some() {
-            eprintln!("Closed universe gravity is using the CPU fallback");
-        }
+        let mesh = (sources.len() >= 4096).then(|| super::field::sample(
+            &sources, self.particles.iter().map(|p| p.radius > 0.0 && matches!(p.kind, BURNING | HYDROGEN_CLOUD)),
+            &tree, radius, OPENING,
+        ));
         let chunk_size = self.particles.len().div_ceil(self.workers).max(2048);
         let apply = |start, particles: &mut [Particle]| {
             for (offset, particle) in particles.iter_mut().enumerate() {
                 let index = start + offset;
-                let acceleration = accelerated.as_ref().map_or_else(
-                    || tree.acceleration(index, &sources, radius, OPENING), |forces| forces[index],
-                );
+                let acceleration = mesh.as_ref().and_then(|forces| forces[index])
+                    .unwrap_or_else(|| tree.acceleration(index, &sources, radius, OPENING));
                 let velocity = add(particle.velocity, scale(acceleration, DT));
                 particle.velocity = tangent(particle.source.at, velocity);
             }
@@ -149,7 +178,6 @@ impl Universe {
         }
         self.particles.retain(|p| p.source.mass > 0.0);
         self.matter.evolve(&mut self.particles, radius, self.steps);
-        self.steps += 1;
     }
 }
 
@@ -210,8 +238,8 @@ mod tests {
         let radius = 1.0;
         let left = Body::new([3.12, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0);
         let right = Body::new([-3.12, 0.0, 0.0], [-1.0, 0.0, 0.0], 1.0);
-        let mut a = Particle::from_body(left, radius, 0.003);
-        let mut b = Particle::from_body(right, radius, 0.003);
+        let mut a = Particle::from_body(left, radius);
+        let mut b = Particle::from_body(right, radius);
         a.radius = 0.003;
         b.radius = 0.003;
         let time = contact_time(a, b, radius).unwrap();
@@ -232,14 +260,18 @@ mod tests {
         let scene = scenario.initial_scene(&scenario.defaults()).unwrap();
         let size = scene.bodies.len();
         let mut universe = Universe::new(
-            scene.bodies, 100.0 / std::f64::consts::PI,
+            &scene.bodies, 100.0 / std::f64::consts::PI,
             Matter::new(1e-7, 0.00016, 0.005, 2880.0, 1.0, size),
         );
-        universe.start_gpu();
-        let start = std::time::Instant::now();
-        universe.step();
-        assert!(universe.particles.iter().all(|b| b.source.at.iter().chain(&b.velocity).all(|x| x.is_finite())));
-        eprintln!("Closed universe: {size} seeded bodies, {:.3}s for one step", start.elapsed().as_secs_f64());
+        if std::env::var_os("GALAXY_CLOSED_CPU").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            universe.start_gpu().unwrap();
+        }
+        for step in 1..=3 {
+            let start = std::time::Instant::now();
+            let snapshot = universe.advance(true).unwrap().unwrap();
+            eprintln!("Closed universe: {size} seeded bodies, step {step} took {:.3}s", start.elapsed().as_secs_f64());
+            assert!(snapshot.particles.iter().all(|b| b.source.at.iter().chain(&b.velocity).all(|x| x.is_finite())));
+        }
     }
 
     #[test]
@@ -248,9 +280,9 @@ mod tests {
             Body::new([-0.6, 0.0, 0.0], [0.0, -0.8, 0.0], 0.5),
             Body::new([0.6, 0.0, 0.0], [0.0, 0.8, 0.0], 0.5),
         ];
-        let mut universe = Universe::new(bodies, 0.9, Matter::new(1.0, 0.02, 0.005, 2880.0, 0.0, 10));
+        let mut universe = Universe::new(&bodies, 0.9, Matter::new(1.0, 0.02, 0.005, 2880.0, 0.0, 10));
         for _ in 0..400 {
-            universe.step();
+            universe.advance(false).unwrap();
         }
         assert_eq!(universe.particles.len(), 2);
         for particle in universe.particles {
