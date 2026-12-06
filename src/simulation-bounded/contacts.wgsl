@@ -271,64 +271,152 @@ fn redistribute_pair(a0: ClosedBody, b0: ClosedBody, center: vec4<f32>, axis: ve
         drift(place(b, gap * (1.0 - fraction) * axis), remaining));
 }
 
-fn scatter_stars(a: ClosedBody, b: ClosedBody, progenitor: ClosedBody, axis: vec4<f32>,
-    radii: f32, energy: f32, remaining: f32, requested: u32, seed: u32) -> Pair {
-    var extra = 0u;
-    var first = EMPTY;
-    loop {
-        extra = min(requested - 2u, params.nodes.z - params.count - atomicLoad(&counters.added)) & ~1u;
-        if extra == 0u { break; }
-        first = reserve(extra);
-        if first != EMPTY { break; }
+const SPRAY_OUTER = 1.35;
+
+struct SpraySample {
+    lever: vec4<f32>,
+    speed: f32,
+}
+
+fn spray_sample(at: vec4<f32>, impact: vec4<f32>, stretch: vec4<f32>, flatten: vec4<f32>,
+    shell: f32, count: u32, seed: u32, index: u32) -> SpraySample {
+    let hash = seed ^ (index * 0xd1b54a35u);
+    var ray = random_axis(at, hash);
+    if count == 2u && dot(impact, impact) > 0.5 {
+        ray = unit(impact + 0.4 * ray);
     }
+    ray = unit(ray + dot(ray, stretch) * stretch - dot(ray, flatten) * flatten);
+    let inner = 0.75;
+    let outer = SPRAY_OUTER;
+    let volume = mix(inner * inner * inner, outer * outer * outer, random(hash ^ 0x94d049bbu));
+    return SpraySample(shell * pow(volume, 1.0 / 3.0) * ray, mix(0.88, 1.24, random(hash ^ 0x325daeb5u)));
+}
+
+// Upper bound on the work to pull the parents apart. Use the potential at
+// the cloud's diameter as the reference, so every new internal pair has
+// non-positive potential. This avoids a quadratic sum over fragment pairs.
+fn breakup_separation_budget(a: ClosedBody, b: ClosedBody, diameter: f32) -> f32 {
+    let radius = params.radius;
+    let softening = params.softening;
+    let near_min = min(radius, softening);
+    var force_bound = radius / (near_min * near_min * near_min);
+    if radius >= 2.0 * softening {
+        // Maximize R sin(angle) / (epsilon² + (R²-epsilon²) sin²(angle))^(3/2).
+        force_bound = 0.385 / (softening * softening * sqrt(1.0 - (softening / radius) * (softening / radius)));
+    }
+    let far_bound = 1.0 / (radius * radius);
+    let gap = arc(a.at, b.at);
+    let near_end = min(diameter, 0.5 * PI * radius);
+    let near_span = max(0.0, near_end - gap);
+    let far_span = max(0.0, diameter - max(near_end, gap));
+    return a.material.x * b.material.x * (force_bound * near_span + far_bound * far_span);
+}
+
+fn scatter_stars(a: ClosedBody, b: ClosedBody, progenitor: ClosedBody, normal: vec4<f32>, axis: vec4<f32>,
+    va: vec4<f32>, vb: vec4<f32>, energy: f32, remaining: f32, requested: u32, seed: u32) -> Pair {
+    let extra = min(requested - 2u, params.nodes.z - params.count - atomicLoad(&counters.added)) & ~1u;
     let count = extra + 2u;
     let mass = progenitor.material.x;
     let fraction = b.material.x / mass;
     let at = progenitor.at;
     let velocity = progenitor.velocity;
     let angular = progenitor.spin;
+    let incoming = 0.5 * energy + rotational_energy(a.spin, inertia(a)) + rotational_energy(b.spin, inertia(b));
+
+    // If the spray cannot be paid for, reflect only closing normal motion.
+    // The parents stay at their contact positions, preserving their pair
+    // potential, spin, and angular momentum about the contact center.
+    let normal_speed = min(0.0, dot(vb - va, normal));
+    var parent_a = a;
+    var parent_b = b;
+    parent_a.velocity = transport(at, a.at, va + (2.0 * fraction * normal_speed) * normal);
+    parent_b.velocity = transport(at, b.at, vb - (2.0 * (1.0 - fraction) * normal_speed) * normal);
+
     var fragment = progenitor;
     fragment.material.x = mass / f32(count);
     let is_debris = progenitor.state.activity < 0.0 || fragment.material.x <= 0.20 * params.matter.x;
     fragment.state.activity = select(0.0, -1.0 - mix(ionization(a), ionization(b), fraction), is_debris);
     fragment.state.style = pack_style(mix(unpack_style(a.state.style), unpack_style(b.state.style), fraction));
     if is_debris && params.rules.w != 0.0 {
-        // The material keeps its heat. Its old neighbors are no longer in contact.
         let heat = mix(thermal_state(a).x, thermal_state(b).x, fraction);
         fragment.state.auxiliary = pack_thermal(vec2(heat, 0.0));
     }
     fragment = resize(fragment);
+    let radii = a.material.y + b.material.y;
     let shell = min(0.6 * params.radius, max(2.0 * radii, 6.0 * fragment.material.y * sqrt(f32(count))));
-    let speed = max(max(0.025, 1.5 * sqrt(2.0 * mass / length(vec2(shell, params.softening)))), sqrt(0.80 * energy / mass));
-    let forward = unit(velocity);
-    let stretch = 0.8 * smoothstep(0.0, 0.25 * speed, length(velocity));
-    let pole = unit(angular);
-    let flatten = 0.35 * spin_fraction(progenitor);
-    let shared_spin = angular / f32(count);
+    let budget = incoming - breakup_separation_budget(a, b, 2.0 * SPRAY_OUTER * shell);
+    if budget <= 0.0 {
+        return Pair(drift(parent_a, remaining), drift(parent_b, remaining));
+    }
+    let speed = sqrt(2.0 * budget / mass);
+    let stretch = unit(velocity) * sqrt(0.8 * smoothstep(0.0, max(1e-10, 0.25 * speed), length(velocity)));
+    let flatten = unit(angular) * sqrt(0.35 * spin_fraction(progenitor));
+
+    // Solve for the common angular velocity that minimizes the combined spin
+    // and orbital kinetic energy at fixed total angular momentum. Normalize
+    // the inertia tensor by mass * shell² to keep it well scaled.
+    let intrinsic = inertia(fragment) / (fragment.material.x * shell * shell);
+    let moment_scale = mass * shell * shell;
+    var omega = vec4(0.0);
+    var mean_speed2 = 0.0;
+    if count == 2u {
+        let sample = spray_sample(at, axis, stretch, flatten, shell, count, seed, 0u);
+        let ray = unit(sample.lever);
+        let parallel = dot(angular, ray) * ray;
+        let orbital = dot(sample.lever, sample.lever) / (shell * shell);
+        omega = (parallel / intrinsic + (angular - parallel) / (intrinsic + orbital)) / moment_scale;
+        mean_speed2 = sample.speed * sample.speed;
+    } else {
+        let x = perpendicular(at, vec4(0.0));
+        let y = perpendicular(at, x);
+        let z = cross4(at, x, y);
+        var diagonal = vec3(0.0);
+        var off_diagonal = vec3(0.0);
+        for (var i = 0u; i < count / 2u; i++) {
+            let sample = spray_sample(at, axis, stretch, flatten, shell, count, seed, i);
+            let lever = vec3(dot(x, sample.lever), dot(y, sample.lever), dot(z, sample.lever)) / shell;
+            diagonal += vec3(dot(lever, lever)) - lever * lever;
+            off_diagonal -= lever.xxy * lever.yzz;
+            mean_speed2 += sample.speed * sample.speed;
+        }
+        let average = 2.0 / f32(count);
+        diagonal = diagonal * average + vec3(intrinsic);
+        off_diagonal *= average;
+        mean_speed2 *= average;
+        let col_x = vec3(diagonal.x, off_diagonal.x, off_diagonal.y);
+        let col_y = vec3(off_diagonal.x, diagonal.y, off_diagonal.z);
+        let col_z = vec3(off_diagonal.y, off_diagonal.z, diagonal.z);
+        let determinant = dot(col_x, cross(col_y, col_z));
+        if determinant <= 1e-8 {
+            return Pair(drift(parent_a, remaining), drift(parent_b, remaining));
+        }
+        let momentum = vec3(dot(x, angular), dot(y, angular), dot(z, angular));
+        let solved = vec3(dot(momentum, cross(col_y, col_z)), dot(momentum, cross(col_z, col_x)),
+            dot(momentum, cross(col_x, col_y))) / (determinant * moment_scale);
+        omega = x * solved.x + y * solved.y + z * solved.z;
+    }
+
+    let radial_energy = budget - 0.5 * dot(angular, omega);
+    if !(radial_energy > 0.0) {
+        return Pair(drift(parent_a, remaining), drift(parent_b, remaining));
+    }
+    // Claim slots only after the energy check succeeds. A competing burst
+    // may claim them first, in which case the parents keep their slots.
+    let first = reserve(extra);
+    if first == EMPTY {
+        return Pair(drift(parent_a, remaining), drift(parent_b, remaining));
+    }
+
+    let radial_speed = sqrt(2.0 * radial_energy / (mass * mean_speed2));
+    fragment.spin = inertia(fragment) * omega;
     var pair = Pair(fragment, fragment);
     for (var i = 0u; i < count; i += 2u) {
-        let hash = seed ^ ((i / 2u) * 0xd1b54a35u);
-        var ray = random_axis(at, hash);
-        if count == 2u && dot(axis, axis) > 0.5 {
-            ray = unit(axis + 0.4 * ray);
-        }
-        ray = unit(ray + stretch * dot(ray, forward) * forward - flatten * dot(ray, pole) * pole);
-        // Sample a volume and a range of launch speeds so ejecta do not form a
-        // thin, coherently expanding shell. Partners balance the launch impulse.
-        let inner = 0.75;
-        let outer = 1.35;
-        let volume = mix(inner * inner * inner, outer * outer * outer, random(hash ^ 0x94d049bbu));
-        let distance = shell * pow(volume, 1.0 / 3.0);
-        let radial_speed = speed * mix(0.88, 1.24, random(hash ^ 0x325daeb5u));
-        let lever = distance * ray;
-        let moment = fragment.material.x * distance * distance;
-        let turn = limit(cross4(at, shared_spin, lever) / max(moment, 1e-30), 0.35 * radial_speed);
-        let launch = radial_speed * ray + turn;
-        fragment.spin = shared_spin - fragment.material.x * cross4(at, lever, turn);
+        let sample = spray_sample(at, axis, stretch, flatten, shell, count, seed, i / 2u);
+        let launch = (radial_speed * sample.speed) * unit(sample.lever) + cross4(at, omega, sample.lever);
         fragment.velocity = velocity + launch;
-        let positive = drift(place(fragment, lever), remaining);
+        let positive = drift(place(fragment, sample.lever), remaining);
         fragment.velocity = velocity - launch;
-        let negative = drift(place(fragment, -lever), remaining);
+        let negative = drift(place(fragment, -sample.lever), remaining);
         if i == 0u {
             pair = Pair(positive, negative);
         } else {
@@ -433,11 +521,11 @@ fn collide(a0: ClosedBody, b0: ClosedBody, encounter: Choice, seed: u32, crowded
         let burst = encounter.category == HIT && mass > params.matter.w &&
             (!base || (v2 >= 4.0 * escape && directness >= 0.85 && comparable));
         if burst {
-            return scatter_stars(a, b, product, axis, radii, energy, remainder, 2048u, seed);
+            return scatter_stars(a, b, product, normal, axis, va, vb, energy, remainder, 2048u, seed);
         }
         let bound = v2 <= escape || encounter.category == CAPTURE;
         if !base && donor >= 0.20 * params.matter.x && (mass >= 4.0 * params.matter.x || (!bound && directness >= 0.65)) {
-            return scatter_stars(a, b, product, axis, radii, energy, remainder, 12u, seed);
+            return scatter_stars(a, b, product, normal, axis, va, vb, energy, remainder, 12u, seed);
         }
         if base && (bound || (directness >= 0.85 && comparable)) {
             let shed = select(0.02, 0.10, !bound || length(angular) > spin_limit(product));

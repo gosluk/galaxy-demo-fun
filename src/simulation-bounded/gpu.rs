@@ -637,10 +637,16 @@ mod tests {
         rules.stellar_mass_limit = 1.5;
         rules.merger_first = true;
         let forces = gpu.accelerations(&stars, radius, 0.55, &rules).unwrap();
-        let parent_momentum = stars.iter().zip(forces).fold([0.0; 4], |sum, (star, force)| {
-            add(sum, transport(star.source.at, ORIGIN, add(star.velocity, scale(force, DT))))
-        });
+        let velocities: Vec<_> = stars.iter().zip(forces)
+            .map(|(star, force)| transport(star.source.at, ORIGIN, add(star.velocity, scale(force, DT))))
+            .collect();
+        let parent_momentum = add(velocities[0], velocities[1]);
         let bulk = scale(parent_momentum, 0.5);
+        let mechanical_energy = |p: &Particle, velocity: Vector| {
+            let inertia = 0.4 * p.source.mass * p.radius * p.radius;
+            0.5 * (p.source.mass * dot(velocity, velocity) + dot(p.spin, p.spin) / inertia)
+        };
+        let incoming: f64 = stars.iter().zip(velocities).map(|(p, v)| mechanical_energy(p, v)).sum();
         let result = gpu.step(&stars, radius, 0.55, &rules, 6).unwrap();
         assert_eq!(result.len(), 2048);
         let mut momentum = [0.0; 4];
@@ -649,6 +655,7 @@ mod tests {
         let mut mean_square_direction = [0.0; 3];
         let mut radius_range = [f64::INFINITY, 0.0_f64];
         let mut speed_range = [f64::INFINITY, 0.0_f64];
+        let mut outgoing = 0.0;
         for fragment in &result {
             let mass = fragment.source.mass;
             assert_eq!(mass, 2.0 / 2048.0);
@@ -663,6 +670,7 @@ mod tests {
             assert!(fragment.radius > fragment.base_radius);
             assert!(dot(fragment.source.at, fragment.velocity).abs() < 1e-6);
             assert!(dot(fragment.source.at, fragment.spin).abs() < 1e-8);
+            outgoing += mechanical_energy(fragment, fragment.velocity);
 
             let (at, velocity) = drift(fragment.source.at, fragment.velocity, -DT, radius);
             let velocity = transport(at, ORIGIN, velocity);
@@ -690,6 +698,7 @@ mod tests {
         assert!(orbital[2] > 0.03, "{orbital:?}");
         assert!(length(add(momentum, scale(parent_momentum, -1.0))) < 1e-5, "{momentum:?}");
         assert!(length(add(angular, [0.0, 0.0, -0.12, 0.0])) < 1e-5, "{angular:?}");
+        assert!(outgoing <= incoming, "{incoming} -> {outgoing}");
 
         // With no pair of vacant slots, the two parent slots still carry the
         // entire spray budget. Fragments above the fusion threshold can burn.
@@ -717,6 +726,52 @@ mod tests {
             assert!((fragment.state.activity + 1.6).abs() < DT as f32 / 9.0 + 1e-6);
             // sqrt(mean(0.25², 0.5²)), with one cooling step for the two parent slots.
             assert!((0x3610..=0x3660).contains(&fragment.state.auxiliary));
+        }
+    }
+
+    #[test]
+    fn gpu_breakup_does_not_create_mechanical_energy_in_an_isolated_pair() {
+        use crate::simulation_bounded::geometry::{drift, length, pair_acceleration, separation};
+
+        let Some(mut gpu) = pollster::block_on(GpuSimulation::new()).unwrap() else { return };
+        let radius = 10.0;
+        let initial_gap = 0.10;
+        let mut rules = matter(2);
+        rules.stellar_mass_limit = 1.5;
+        rules.capacity = 2;
+        for speed in [0.0, 8.0] {
+            let stars: Vec<_> = [-1.0, 1.0].into_iter().map(|side| {
+                let (at, velocity) = seed([0.5 * initial_gap * side, 0.0, 0.0], [-speed * side, 0.0, 0.0], radius);
+                body(Source { at, mass: 1.0 }, velocity, BURNING, 0.06)
+            }).collect();
+            let forces = gpu.accelerations(&stars, radius, 0.55, &rules).unwrap();
+            let incoming: f64 = stars.iter().zip(forces).map(|(star, force)| {
+                let kicked = add(star.velocity, scale(force, DT));
+                0.5 * dot(kicked, kicked)
+            }).sum();
+            let result = gpu.step(&stars, radius, 0.55, &rules, 6).unwrap();
+            assert_eq!(result.len(), 2);
+            assert!(result.iter().all(|p| p.source.mass == 1.0 && length(p.spin) < 1e-7));
+            let a = drift(result[0].source.at, result[0].velocity, -DT, radius).0;
+            let b = drift(result[1].source.at, result[1].velocity, -DT, radius).0;
+            let launch_gap = radius * separation(a, b).1;
+            let outgoing: f64 = result.iter().map(|p| 0.5 * dot(p.velocity, p.velocity)).sum();
+            // Integrate the implemented force with a fine midpoint rule to
+            // measure potential work independently of the shader's bound.
+            let dx = (launch_gap - initial_gap) / 4096.0;
+            let work: f64 = (0..4096).map(|i| {
+                let gap = initial_gap + (f64::from(i) + 0.5) * dx;
+                let other = seed([gap, 0.0, 0.0], [0.0; 3], radius).0;
+                length(pair_acceleration(ORIGIN, other, 1.0, radius)) * dx
+            }).sum();
+            assert!(outgoing + work <= incoming + 1e-5, "{speed}: {incoming} -> {}", outgoing + work);
+            if speed == 0.0 {
+                assert!((launch_gap - initial_gap).abs() < 1e-6);
+                assert!((outgoing + work - incoming).abs() < 1e-6);
+                assert!(result[0].velocity[0] < 0.0 && result[1].velocity[0] > 0.0);
+            } else {
+                assert!(launch_gap > 2.0 * initial_gap);
+            }
         }
     }
 
