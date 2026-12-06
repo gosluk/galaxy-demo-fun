@@ -1,6 +1,9 @@
 // Stable stream compaction. A block covers four consecutive bodies per lane.
 // Range counts and prefixes reuse the spatial build scratch after evolution.
 const COMPACT_BLOCK = 256u;
+// Slot indices fit below this bit (even a 4 GiB binding holds fewer than
+// 2^31 ClosedBody records). Mark blocks that can copy without a local scan.
+const DENSE_BLOCK = 0x80000000u;
 
 fn output_count() -> u32 {
     return params.count + atomicLoad(&counters.added);
@@ -112,7 +115,8 @@ fn count_live(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) 
 @compute @workgroup_size(64)
 fn compact_prefix(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = slot(id, groups);
-    let blocks = (output_count() + COMPACT_BLOCK - 1u) / COMPACT_BLOCK;
+    let end = output_count();
+    let blocks = (end + COMPACT_BLOCK - 1u) / COMPACT_BLOCK;
     let first = i * PREFIX_TILE;
     if first >= blocks { return; }
     var prefix = 0u;
@@ -121,7 +125,8 @@ fn compact_prefix(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     let display = params.profiles.w != 0u;
     for (var block = first; block < min(first + PREFIX_TILE, blocks); block++) {
         let count = atomicLoad(&scratch[block]);
-        atomicStore(&scratch[block], prefix);
+        let block_len = min(COMPACT_BLOCK, end - block * COMPACT_BLOCK);
+        atomicStore(&scratch[block], prefix | select(0u, DENSE_BLOCK, count == block_len));
         prefix += count;
         if display {
             moment += load_moment(block);
@@ -156,16 +161,37 @@ fn compact_offsets() {
     }
 }
 
+var<workgroup> write_range: vec2<u32>;
+
 @compute @workgroup_size(64)
 fn write_live(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
     let block = group_index(group, groups);
     let first = block * COMPACT_BLOCK;
-    let end = output_count();
+    if lane == 0u {
+        let end = output_count();
+        var prefix = 0u;
+        if first < end {
+            let tile_start = atomicLoad(&scratch[params.nodes.z + block / PREFIX_TILE]);
+            prefix = atomicLoad(&scratch[block]) + tile_start;
+        }
+        write_range = vec2(end, prefix);
+    }
+    let range = workgroupUniformLoad(&write_range);
+    let end = range.x;
+    if first >= end { return; }
+    let destination_start = range.y & ~DENSE_BLOCK;
     let start = first + lane * 4u;
+    let stop = min(start + 4u, end);
+    if (range.y & DENSE_BLOCK) != 0u {
+        for (var i = start; i < stop; i++) {
+            bodies[destination_start + i - first] = output[i];
+        }
+        return;
+    }
     var count = 0u;
     var mask = 0u;
-    for (var i = start; i < min(start + 4u, end); i++) {
+    for (var i = start; i < stop; i++) {
         if live(output[i]) {
             count++;
             mask |= 1u << (i - start);
@@ -179,8 +205,7 @@ fn write_live(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) 
         if lane >= span { ranks[lane] += previous; }
         workgroupBarrier();
     }
-    var destination = atomicLoad(&scratch[block]) + atomicLoad(&scratch[params.nodes.z + block / PREFIX_TILE])
-        + ranks[lane] - count;
+    var destination = destination_start + ranks[lane] - count;
     for (var i = 0u; i < 4u; i++) {
         if (mask & (1u << i)) != 0u {
             bodies[destination] = output[start + i];

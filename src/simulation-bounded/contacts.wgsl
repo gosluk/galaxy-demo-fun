@@ -4,6 +4,25 @@ const FLYBY = 2u;
 const FLYBY_RANGE = 2.5;
 const CORE_MASS = 2.4;
 
+struct Sweep {
+    low: vec4<f32>,
+    high: vec4<f32>,
+}
+
+fn swept_bounds(at: vec4<f32>, radius: f32, velocity: vec4<f32>) -> Sweep {
+    let dt = params.rules.z;
+    let end = at + velocity * dt / params.radius;
+    // Match the curvature margin in candidate(). The extra padding covers
+    // rounding in embedding coordinates, including near either pole.
+    let error = 0.5 * dot(velocity, velocity) * dt * dt / params.radius;
+    let padding = (FLYBY_RANGE * radius + error) / params.radius + 2e-7;
+    return Sweep(min(at, end) - padding, max(at, end) + padding);
+}
+
+fn contact_reach(radius: f32, velocity: vec4<f32>) -> f32 {
+    return (FLYBY_RANGE * radius + length(velocity) * params.rules.z) / params.radius;
+}
+
 // Sweep the short geodesic paths. Evaluate local linear closest approach
 // first, with a curvature margin, before the more expensive arc comparisons.
 fn hit_time(a: ClosedBody, b: ClosedBody, surface: f32) -> f32 {
@@ -73,13 +92,12 @@ fn choose(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     let a = path(i);
     var best = Choice(EMPTY, 3u, 0.0, 0.0, 0.0);
     if a.material.y > 0.0 {
-        let reach = (FLYBY_RANGE * a.material.y + length(a.velocity) * params.rules.z) / params.radius;
+        let reach = contact_reach(a.material.y, a.velocity);
+        let sweep = swept_bounds(a.at, a.material.y, a.velocity);
         var cursor = 1u;
         while cursor < params.nodes.x {
             let node = nodes[cursor];
-            let offset = a.at - clamp(a.at, node.low, node.high);
-            let limit = reach + node.properties.z;
-            if node.properties.z == 0.0 || dot(offset, offset) > limit * limit {
+            if any(sweep.low > node.high) || any(sweep.high < node.low) {
                 cursor = node.indices.z;
                 continue;
             }
@@ -87,12 +105,12 @@ fn choose(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
                 for (var k = node.indices.x; k < node.indices.y; k++) {
                     let j = order[k];
                     if j == i { continue; }
-                    let b = path(j);
-                    if b.material.y <= 0.0 { continue; }
-                    let offset = a.at - b.at;
-                    let bound = reach + (FLYBY_RANGE * b.material.y + length(b.velocity) * params.rules.z) / params.radius + 2e-7;
+                    let other_reach = bitcast<f32>(order[2u * params.nodes.z + j]);
+                    if other_reach == 0.0 { continue; }
+                    let offset = a.at - bodies[j].at;
+                    let bound = reach + other_reach + 2e-7;
                     if dot(offset, offset) > bound * bound { continue; }
-                    let pair = candidate(a, b, i, j);
+                    let pair = candidate(a, path(j), i, j);
                     if pair.partner == EMPTY { continue; }
                     let rank = select(pair.time, pair.separation, pair.category == FLYBY);
                     let best_rank = select(best.time, best.separation, best.category == FLYBY);

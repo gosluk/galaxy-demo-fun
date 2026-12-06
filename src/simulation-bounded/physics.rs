@@ -256,21 +256,34 @@ mod tests {
     #[test]
     #[ignore = "manual timing of the default encounter on the available adapter"]
     fn benchmark_default_closed_scene() {
-        let scenario = crate::scenario::DEFAULT;
-        let scene = scenario.initial_scene(&scenario.defaults()).unwrap();
+        let scenario = match std::env::var("GALAXY_CLOSED_BENCH_SCENARIO") {
+            Ok(id) => crate::scenario::AVAILABLE.iter().copied().find(|scenario| scenario.id == id)
+                .expect("unknown closed benchmark scenario"),
+            Err(_) => crate::scenario::DEFAULT,
+        };
+        let values = scenario.defaults();
+        let scene = scenario.initial_scene(&values).unwrap();
         let size = scene.bodies.len();
-        let mut universe = Universe::new(
-            &scene.bodies, 100.0 / std::f64::consts::PI,
-            Matter::new(1e-7, 0.00016, 0.005, 2880.0, 1.0, size),
+        let mut universe = crate::simulation_bounded::initialize(
+            &scene, crate::simulation_bounded::DEFAULT_ANTIPODE, scenario, &values, None, None,
         );
         if std::env::var_os("GALAXY_CLOSED_CPU").as_deref() != Some(std::ffi::OsStr::new("1")) {
             universe.start_gpu().unwrap();
         }
-        for step in 1..=3 {
+        for step in 0..3 {
             let start = std::time::Instant::now();
-            let snapshot = universe.advance(true).unwrap().unwrap();
-            eprintln!("Closed universe: {size} seeded bodies, step {step} took {:.3}s", start.elapsed().as_secs_f64());
-            assert!(snapshot.particles.iter().all(|b| b.source.at.iter().chain(&b.velocity).all(|x| x.is_finite())));
+            let live = if let Some(gpu) = &mut universe.gpu {
+                gpu.step_for_display(universe.radius, OPENING, &universe.matter, step, true).unwrap();
+                gpu.count() as usize
+            } else {
+                universe.step_reference();
+                universe.steps += 1;
+                assert!(universe.particles.iter().all(|b| b.source.at.iter().chain(&b.velocity).all(|x| x.is_finite())));
+                universe.particles.len()
+            };
+            eprintln!("Closed universe ({}): {size} seeded bodies, step {} took {:.3}s ({live} live)",
+                scenario.id, step + 1, start.elapsed().as_secs_f64());
+            assert!(live > 0);
         }
     }
 

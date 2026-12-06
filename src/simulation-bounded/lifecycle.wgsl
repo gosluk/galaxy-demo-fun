@@ -191,9 +191,15 @@ fn evolve(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
             if params.nodes.w % interval == interval - 1u {
                 body.material.w = max(0.0, body.material.w - dt * f32(interval) * rate);
                 body = resize(body);
+            } else if body.material.w != 0.0 {
+                return;
             }
             if body.material.w == 0.0 { body = supernova(body, seed); }
+        } else {
+            return;
         }
+    } else {
+        return;
     }
     output[i] = body;
 }

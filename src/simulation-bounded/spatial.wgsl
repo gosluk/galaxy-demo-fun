@@ -205,6 +205,10 @@ fn write_leaves(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
         moment += body.at * body.material.x;
         low = min(low, body.at);
         high = max(high, body.at);
+        // Leaf queries revisit these sources many times. Store them in Morton
+        // order in fields the mesh does not use. Drift overwrites them later.
+        output[i].at = body.at;
+        output[i].material.x = body.material.x;
         if params.rules.y > 0.0 && (body.state.kind == NEUTRON || body.state.kind == HOLE && body.state.activity > 0.0) {
             let source = atomicAdd(&counters.magnetic_count, 1u);
             order[params.nodes.z + source] = j;
@@ -231,27 +235,37 @@ fn join_nodes(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgro
 }
 
 @compute @workgroup_size(64)
-fn leaf_reaches(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+fn leaf_sweeps(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = slot(id, groups);
     if i >= params.spatial.x { return; }
     let index = params.spatial.x + i;
     let range = nodes[index].indices;
-    var reach = 0.0;
+    var low = vec4(HUGE);
+    var high = vec4(-HUGE);
     for (var k = range.x; k < range.y; k++) {
         let j = order[k];
         let radius = bodies[j].material.y;
+        var reach = 0.0;
         if radius > 0.0 {
-            reach = max(reach, (FLYBY_RANGE * radius + length(kicks[j]) * params.rules.z) / params.radius);
+            let velocity = kicks[j];
+            let sweep = swept_bounds(bodies[j].at, radius, velocity);
+            low = min(low, sweep.low);
+            high = max(high, sweep.high);
+            reach = contact_reach(radius, velocity);
         }
+        // Gravity has finished consuming the mesh lookup in this slot.
+        order[2u * params.nodes.z + j] = bitcast<u32>(reach);
     }
-    nodes[index].properties.z = select(0.0, reach + 2e-7, reach > 0.0);
+    nodes[index].low = low;
+    nodes[index].high = high;
 }
 
 @compute @workgroup_size(64)
-fn join_reaches(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+fn join_sweeps(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = slot(id, groups);
     let level = params.stage.y;
     if i >= level { return; }
     let index = level + i;
-    nodes[index].properties.z = max(nodes[2u * index].properties.z, nodes[2u * index + 1u].properties.z);
+    nodes[index].low = min(nodes[2u * index].low, nodes[2u * index + 1u].low);
+    nodes[index].high = max(nodes[2u * index].high, nodes[2u * index + 1u].high);
 }

@@ -21,8 +21,9 @@ fn pair_force(at: vec4<f32>, other: vec4<f32>, mass: f32) -> vec4<f32> {
             enclosed = atan2(sine, cosine) - sine * cosine;
         }
         let fraction = 1.0 - enclosed / PI;
-        let softened = length(vec2(radius * sine, params.softening * cosine));
-        return direction * (mass * fraction * (radius / softened) / (softened * softened));
+        let softened = vec2(radius * sine, params.softening * cosine);
+        let inverse = inverseSqrt(dot(softened, softened));
+        return direction * (mass * fraction * (radius * inverse) * (inverse * inverse));
     }
     let antipode = atan2(sine, -cosine);
     var ratio = (2.0 / 3.0 + antipode * antipode / 5.0) / PI;
@@ -53,8 +54,7 @@ fn tree_force(index: u32, at: vec4<f32>) -> vec4<f32> {
             for (var i = node.indices.x; i < node.indices.y; i++) {
                 let j = order[i];
                 if j != index {
-                    let source = bodies[j];
-                    total += pair_force(at, source.at, source.material.x);
+                    total += pair_force(at, output[i].at, output[i].material.x);
                 }
             }
             cursor = skip;

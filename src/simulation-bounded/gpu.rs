@@ -203,7 +203,7 @@ impl GpuSimulation {
             "seed_bounds", "scene_bounds", "morton_keys", "radix_count", "radix_prefix",
             "radix_offsets", "radix_scatter", "write_leaves", "join_nodes",
             "clear_mesh", "bin_mesh", "gather_mesh", "index_corners", "sample_gravity", "kick",
-            "sample_gas", "apply_gas", "leaf_reaches", "join_reaches", "choose", "drift_paths", "resolve", "evolve",
+            "sample_gas", "apply_gas", "leaf_sweeps", "join_sweeps", "choose", "drift_paths", "resolve", "evolve",
             "count_live", "compact_prefix", "compact_offsets", "write_live",
         ];
         let pipelines = entries.into_iter().chain(cfg!(test).then_some("force_probe")).map(|entry| {
@@ -321,11 +321,16 @@ impl GpuSimulation {
                 self.dispatch(&mut encoder, buffers, entry, body_groups, 0);
             }
         }
-        self.dispatch(&mut encoder, buffers, "leaf_reaches", leaves.div_ceil(WORKGROUP), 0);
-        self.reduce_tree(&mut encoder, buffers, "join_reaches", leaves);
-        for entry in ["choose", "drift_paths", "resolve", "evolve"] {
+        self.dispatch(&mut encoder, buffers, "leaf_sweeps", leaves.div_ceil(WORKGROUP), 0);
+        self.reduce_tree(&mut encoder, buffers, "join_sweeps", leaves);
+        for entry in ["choose", "drift_paths"] {
             self.dispatch(&mut encoder, buffers, entry, body_groups, 0);
         }
+        // Mutually chosen contacts are disjoint pairs of resident bodies.
+        if count >= 2 {
+            self.dispatch(&mut encoder, buffers, "resolve", (count / 2).div_ceil(WORKGROUP), 0);
+        }
+        self.dispatch(&mut encoder, buffers, "evolve", body_groups, 0);
 
         self.compact(&mut encoder, buffers);
 
@@ -590,6 +595,27 @@ mod tests {
     }
 
     #[test]
+    fn swept_hierarchy_keeps_fast_contacts_between_leaves() {
+        let Some(mut gpu) = pollster::block_on(GpuSimulation::new()).unwrap() else { return };
+        let rules = matter(64);
+        for radius in [0.3, 100_000.0] {
+            let mut particles: Vec<_> = (0..62).map(|i| {
+                let at = seed([0.003 * (i as f64 - 30.5), 0.0, 0.0], [0.0; 3], radius).0;
+                body(Source { at, mass: 1e-10 }, [0.0; 4], BURNING, 0.0)
+            }).collect();
+            for side in [-1.0, 1.0] {
+                let (at, velocity) = seed([0.13 * side, 0.0, 0.0], [-5.0 * side, 0.0, 0.0], radius);
+                particles.push(body(Source { at, mass: 1e-6 }, velocity, NEUTRON, 0.008));
+            }
+            let resolved_before = gpu.stats.resolved;
+            let result = gpu.step(&particles, radius, 0.55, &rules, 0).unwrap();
+            assert_eq!(result.len(), 63, "sphere radius {radius}");
+            assert!((result[62].source.mass - 2e-6).abs() < 1e-12);
+            assert_eq!(gpu.stats.resolved - resolved_before, 1);
+        }
+    }
+
+    #[test]
     fn gpu_high_speed_over_limit_contact_splits_and_preserves_mass() {
         let Some(mut gpu) = pollster::block_on(GpuSimulation::new()).unwrap() else { return };
         let radius = 10.0;
@@ -696,7 +722,7 @@ mod tests {
         let mut with_holes = vec![GpuBody::from(input); count as usize];
         let mut expected = Vec::new();
         for (i, body) in with_holes.iter_mut().enumerate() {
-            if i % 7 < 2 {
+            if i / COMPACT_BLOCK as usize % 2 == 0 && i % 7 < 2 {
                 *body = GpuBody::zeroed();
             } else {
                 body.state.style = i as u32;
