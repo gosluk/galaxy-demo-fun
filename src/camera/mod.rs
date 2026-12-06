@@ -6,6 +6,7 @@ pub use follow::{Framing, MassReadback};
 
 const FOCAL_LENGTH: f32 = 580.0;
 const FAST_MOVEMENT: f32 = 3.0;
+const MANUAL_ORBIT_DISTANCE: f32 = 2.0;
 
 pub struct View {
     pub position: [f32; 3],
@@ -78,7 +79,7 @@ impl Camera {
     }
 
     pub fn tracking_mass(&self) -> bool {
-        self.following || self.orbiting()
+        self.following
     }
 
     pub fn following(&self) -> bool {
@@ -87,6 +88,7 @@ impl Camera {
 
     pub fn toggle_follow(&mut self) {
         self.following = !self.following;
+        self.orbit_radius = None;
     }
 
     pub fn clear_held_input(&mut self) {
@@ -211,6 +213,9 @@ impl Camera {
 
     fn orbit(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection) {
         let radius = self.orbit_radius.unwrap_or_else(|| {
+            if !self.following {
+                self.orbit_center = std::array::from_fn(|i| self.position[i] + self.axes[2][i] * MANUAL_ORBIT_DISTANCE);
+            }
             let direction: [f32; 3] = std::array::from_fn(|i| self.orbit_center[i] - self.position[i]);
             let [x, y, z] = direction;
             let distance = x.hypot(y).hypot(z);
@@ -242,7 +247,7 @@ impl Camera {
     }
 
     pub fn update(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection, fast: bool) {
-        if let Some(frame) = framing {
+        if let Some(frame) = framing.filter(|_| self.following) {
             let blend = if self.orbit_radius.is_some() { 1.0 - (-8.0 * dt).exp() } else { 1.0 };
             for (center, target) in self.orbit_center.iter_mut().zip(frame.center) {
                 *center += (target - *center) * blend;
@@ -316,6 +321,20 @@ mod input_tests {
         assert!(camera.numpad_orbit[4]);
         camera.set_numpad_key(KeyCode::Numpad7, false);
         assert!(!camera.orbiting());
+    }
+
+    #[test]
+    fn manual_orbit_uses_a_pivot_ahead_of_the_camera() {
+        let projection = Projection::new([960.0, 640.0]);
+        let mut camera = Camera::new(5.0);
+        camera.set_numpad_key(KeyCode::Numpad6, true);
+        camera.update(0.5, None, projection, false);
+        assert!(!camera.tracking_mass());
+        assert!((camera.orbit_center[2] + 3.0).abs() < 1e-5);
+        assert!((camera.orbit_radius.unwrap() - MANUAL_ORBIT_DISTANCE).abs() < 1e-5);
+        camera.toggle_follow();
+        assert!(camera.tracking_mass());
+        assert!(camera.orbit_radius.is_none());
     }
 
     #[test]

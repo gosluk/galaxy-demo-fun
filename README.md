@@ -38,7 +38,7 @@ The demo opens in a resizable 960 × 640 window. Left-drag to rotate the camera,
 
 On Linux, the demo starts at CPU nice +10 and uses Vulkan's low-priority GPU queue when the driver supports it. Startup logs report the active settings. The demo gives the GPU a 2–16 ms idle gap between submissions, including during fast-forward and when a driver uses its default queue priority.
 
-Hold `A` or `D` to orbit the center of mass left or right, and `W` or `S` to orbit above or below. `Q` and `E` orbit up-left and up-right. `Z` and `C` orbit down-left and down-right. All eight directions can make continuous full loops while the camera points toward the center. The numeric keypad has the matching layout: `7 8 9`, `4 6`, and `1 2 3`. Hold keypad `5` or `0` to move forward or backward. Hold `Shift` to move or orbit three times faster, including with the arrow keys or mouse wheel.
+Hold `A` or `D` to orbit left or right, and `W` or `S` to orbit above or below. `Q` and `E` orbit up-left and up-right. `Z` and `C` orbit down-left and down-right. All eight directions make continuous full loops around a point in front of the camera. The numeric keypad has the matching layout: `7 8 9`, `4 6`, and `1 2 3`. With `F` active, these keys orbit the tracked center of mass instead. Hold keypad `5` or `0` to move forward or backward. Hold `Shift` to move or orbit three times faster, including with the arrow keys or mouse wheel.
 
 Press `+` to double simulation speed and `-` to halve it. The multiplier in the top right ranges from 1× to 2¹⁶× (65,536×) and starts at 1×. Fast-forward draws fewer frames and uses the freed GPU time for extra physics steps. Physics still runs at a fixed timestep. `LIMIT` appears when the GPU falls behind the requested speed.
 
