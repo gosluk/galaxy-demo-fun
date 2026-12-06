@@ -289,8 +289,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             launch::print_scenarios();
             return Ok(());
         }
-        Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength, antipode } => {
-            let overrides = launch::Overrides { star_retention, star_lifetime, magnetic_strength };
+        Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength, antipode, thermal_settling } => {
+            let overrides = launch::Overrides { star_retention, star_lifetime, magnetic_strength, thermal_settling };
             let (scenario, values, overrides, antipode) = match scenario {
                 Some(scenario) => (scenario, scenario.launch_values(&options)?, overrides, antipode),
                 None => match scenario_picker::choose(crate::scenario::DEFAULT.launch_values(&options)?, overrides, antipode)? {
@@ -302,7 +302,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             lower_cpu_priority();
             let mut scene = scenario.initial_scene(&values)?;
             let closed = antipode.map(|distance| crate::simulation_bounded::initialize(
-                &scene, distance, scenario, &values, overrides.star_lifetime, overrides.magnetic_strength,
+                &scene, distance, scenario, &values, overrides.star_lifetime, overrides.magnetic_strength, overrides.thermal_settling,
             ));
             if let Some(star_retention) = overrides.star_retention {
                 scene.star_retention = star_retention;

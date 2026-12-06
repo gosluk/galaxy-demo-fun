@@ -3,7 +3,8 @@ struct ClosedState {
     activity: f32,
     kind: f32,
     style: u32,
-    burst_pending: f32,
+    // Black-hole burst state, or packed heat and contact history for gas/ejecta.
+    auxiliary: u32,
 }
 struct ClosedBody {
     at: vec4<f32>,

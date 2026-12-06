@@ -35,7 +35,7 @@ fn ejected(parent: ClosedBody, kind: f32, mass: f32, hydrogen: f32, activity: f3
     var child = parent;
     child.material.x = mass;
     child.material.w = hydrogen;
-    child.state = ClosedState(activity, kind, pack_style(style), 0.0);
+    child.state = ClosedState(activity, kind, pack_style(style), 0u);
     return resize(child);
 }
 
@@ -75,7 +75,7 @@ fn jet(hole: ClosedBody, seed: u32) -> ClosedBody {
     parent = resize(parent);
     parent.spin -= child.spin;
     parent.velocity -= launch * fraction;
-    parent.state.burst_pending = select(0.0, 1.0, crossed(hole.material.z, parent.material.z));
+    parent.state.auxiliary = select(0u, 1u, crossed(hole.material.z, parent.material.z));
     return place(parent, -gap * fraction);
 }
 
@@ -155,11 +155,18 @@ fn evolve(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     if body.material.x <= 0.0 || body.material.y <= 0.0 { return; }
     let dt = params.rules.z;
     let seed = i * 0x9e3779b9u ^ params.nodes.w * 0xd1b54a35u;
+    if params.rules.w != 0.0 && settling_material(body) && body.state.auxiliary != 0u {
+        let heat = thermal_state(body);
+        // Repeated contacts approximate a denser, more efficiently radiating
+        // parcel. The independent collision history still decays gradually.
+        let cooling_time = mix(0.6, 0.14, smoothstep(1.5, 4.0, heat.y));
+        body.state.auxiliary = pack_thermal(heat * exp(-dt / vec2(cooling_time, 1.8)));
+    }
     if body.state.kind == HOLE {
         body.state.activity = max(0.0, body.state.activity - dt / 45.0);
-        if body.state.burst_pending == 1.0 {
-            body.state.burst_pending = 2.0;
-        } else if body.state.burst_pending == 2.0 || body.material.z == stellar_radius(0.08 * params.matter.x) {
+        if body.state.auxiliary == 1u {
+            body.state.auxiliary = 2u;
+        } else if body.state.auxiliary == 2u || body.material.z == stellar_radius(0.08 * params.matter.x) {
             body = horizon_burst(body, seed);
         } else {
             var packets = 1u;
@@ -167,7 +174,7 @@ fn evolve(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
             if params.profiles.x == 2u { packets = 24u; }
             for (var packet = 0u; packet < packets; packet++) {
                 body = jet(body, seed ^ (packet * 0x94d049bbu));
-                if body.state.burst_pending > 0.0 { break; }
+                if body.state.auxiliary != 0u { break; }
             }
         }
     } else if body.state.kind == GAS {
@@ -177,7 +184,8 @@ fn evolve(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
         let collapse = choices[i].gas_rate;
         let can_form = select(body.material.x >= 0.08 * params.matter.x,
             condition && random(seed) < 1.0 - exp(-dt * collapse), params.profiles.z != 0u);
-        if can_form && body.material.x <= params.matter.w {
+        let cooled = params.rules.w == 0.0 || thermal_state(body).x <= 0.1 * binding_speed2(body.material.x, body.material.y);
+        if can_form && cooled && body.material.x <= params.matter.w {
             body = ejected(body, STAR, body.material.x, body.material.w, 0.0, unpack_style(body.state.style));
         }
     } else if body.state.kind == STAR {

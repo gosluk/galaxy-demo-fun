@@ -39,6 +39,9 @@ impl Running {
             step: 0,
         };
         let cpu_reference = std::env::var_os("GALAXY_CLOSED_CPU").as_deref() == Some(std::ffi::OsStr::new("1"));
+        if cpu_reference && universe.matter.thermal_settling {
+            return Err("Thermal settling requires the closed-universe GPU solver. Unset GALAXY_CLOSED_CPU to use it.".into());
+        }
         let (bodies, mut gpu) = if cpu_reference {
             eprintln!("Closed universe: CPU reference selected");
             let size = (universe.matter.capacity.max(1) * std::mem::size_of::<GpuBody>()) as u64;

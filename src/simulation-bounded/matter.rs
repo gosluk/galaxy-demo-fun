@@ -18,12 +18,13 @@ pub(super) struct Matter {
     pub jet_profile: u32,
     pub merger_first: bool,
     pub gas_settling: bool,
+    pub thermal_settling: bool,
     pub stellar_mass_limit: f64,
 }
 
 impl Matter {
     pub fn new(reference_mass: f64, reference_radius: f64, capture_per_mass: f64, lifetime: f64, magnetic: f64, count: usize) -> Self {
-        Self { reference_mass, reference_radius, capture_per_mass, lifetime, magnetic, capacity: count + 4096.max(count / 16), jet_rate: 0.30, jet_profile: 0, merger_first: false, gas_settling: false, stellar_mass_limit: 20.0 }
+        Self { reference_mass, reference_radius, capture_per_mass, lifetime, magnetic, capacity: count + 4096.max(count / 16), jet_rate: 0.30, jet_profile: 0, merger_first: false, gas_settling: false, thermal_settling: false, stellar_mass_limit: 20.0 }
     }
 
     pub fn absorb(&self, primary: &mut Particle, secondary: &mut Particle, radius: f64) {

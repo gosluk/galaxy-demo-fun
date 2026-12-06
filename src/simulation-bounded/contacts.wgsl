@@ -1,6 +1,7 @@
 const HIT = 0u;
 const CAPTURE = 1u;
-const FLYBY = 2u;
+const SETTLING_CAPTURE = 2u;
+const FLYBY = 3u;
 const FLYBY_RANGE = 2.5;
 const CORE_MASS = 2.4;
 
@@ -58,7 +59,7 @@ fn candidate(first: ClosedBody, second: ClosedBody, i: u32, j: u32) -> Choice {
     let t = clamp(-dot(start, sweep) / max(dot(sweep, sweep), 1e-30), 0.0, 1.0);
     let distance = length(start + sweep * t);
     let extended = FLYBY_RANGE * radii;
-    if distance > extended + error { return Choice(EMPTY, 3u, 0.0, 0.0, 0.0); }
+    if distance > extended + error { return Choice(EMPTY, FLYBY + 1u, 0.0, 0.0, 0.0); }
     let relative = transport(b.at, a.at, b.velocity) - a.velocity;
     let speed2 = dot(relative, relative);
     let escape = 2.0 * (a.material.x + b.material.x) / radii;
@@ -77,11 +78,23 @@ fn candidate(first: ClosedBody, second: ClosedBody, i: u32, j: u32) -> Choice {
         let time = hit_time(a, b, capture_radius);
         if time <= dt { return Choice(j, CAPTURE, time, 0.0, 0.0); }
     }
+    if params.rules.w != 0.0 && settling_material(a) && settling_material(b) {
+        let reach = SETTLING_RANGE * radii;
+        if distance <= reach + error && light + heavy <= params.matter.w
+            && dot(relative_at(a.at, b.at), relative) <= 0.0 {
+            let heat_a = thermal_state(a);
+            let heat_b = thermal_state(b);
+            if max(heat_a.y, heat_b.y) >= 1.5 && cooled_for_capture(heat_a.x, heat_b.x, speed2, light + heavy, reach) {
+                let time = hit_time(a, b, reach);
+                if time <= dt { return Choice(j, SETTLING_CAPTURE, time, 0.0, 0.0); }
+            }
+        }
+    }
     if t > 0.0 && t < 1.0 {
         let miss = arc(drift(a, t * dt).at, drift(b, t * dt).at);
         if miss > 1e-10 && miss < extended { return Choice(j, FLYBY, t * dt, miss / extended, 0.0); }
     }
-    return Choice(EMPTY, 3u, 0.0, 0.0, 0.0);
+    return Choice(EMPTY, FLYBY + 1u, 0.0, 0.0, 0.0);
 }
 
 @compute @workgroup_size(64)
@@ -90,7 +103,9 @@ fn choose(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     if rank >= params.count { return; }
     let i = order[rank];
     let a = path(i);
-    var best = Choice(EMPTY, 3u, 0.0, 0.0, 0.0);
+    var best = Choice(EMPTY, FLYBY + 1u, 0.0, 0.0, 0.0);
+    var neighbors = 0u;
+    let sample_crowd = params.rules.w != 0.0 && settling_material(a);
     if a.material.y > 0.0 {
         let reach = contact_reach(a.material.y, a.velocity);
         let sweep = swept_bounds(a.at, a.material.y, a.velocity);
@@ -110,7 +125,12 @@ fn choose(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
                     let offset = a.at - bodies[j].at;
                     let bound = reach + other_reach + 2e-7;
                     if dot(offset, offset) > bound * bound { continue; }
-                    let pair = candidate(a, path(j), i, j);
+                    let b = path(j);
+                    if sample_crowd && neighbors < 2u && settling_material(b) {
+                        let nearby = 1.6 * (a.material.y + b.material.y) / params.radius;
+                        if dot(offset, offset) < nearby * nearby { neighbors++; }
+                    }
+                    let pair = candidate(a, b, i, j);
                     if pair.partner == EMPTY { continue; }
                     let rank = select(pair.time, pair.separation, pair.category == FLYBY);
                     let best_rank = select(best.time, best.separation, best.category == FLYBY);
@@ -124,6 +144,7 @@ fn choose(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
         }
     }
     if params.profiles.z != 0u { best.gas_rate = choices[i].gas_rate; }
+    best.separation = select(0.0, 1.0, neighbors >= 2u);
     choices[i] = best;
 }
 
@@ -204,9 +225,11 @@ fn merge(a: ClosedBody, b: ClosedBody, center: vec4<f32>, velocity: vec4<f32>, s
         if !gas && ka == GAS && kb == GAS { joined.state.style = pack_style(vec4(1.0, 0.6, 0.35, 1.0)); }
     }
     joined = resize(joined);
+    joined.state.auxiliary = 0u;
     if joined.state.kind == HOLE && (ka == HOLE || kb == HOLE) {
         let previous = max(select(0.0, a.material.z, ka == HOLE), select(0.0, b.material.z, kb == HOLE));
-        joined.state.burst_pending = max(max(a.state.burst_pending, b.state.burst_pending), select(0.0, 1.0, crossed(previous, joined.material.z)));
+        let pending = max(select(0u, a.state.auxiliary, ka == HOLE), select(0u, b.state.auxiliary, kb == HOLE));
+        joined.state.auxiliary = max(pending, select(0u, 1u, crossed(previous, joined.material.z)));
     }
     return joined;
 }
@@ -321,7 +344,7 @@ fn strip_mixed(a0: ClosedBody, b0: ClosedBody, center: vec4<f32>, normal: vec4<f
     return Pair(drift(place(a, shell * (raw_a - mean)), remaining), drift(place(b, shell * (raw_b - mean)), remaining));
 }
 
-fn collide(a0: ClosedBody, b0: ClosedBody, encounter: Choice, seed: u32) -> Pair {
+fn collide(a0: ClosedBody, b0: ClosedBody, encounter: Choice, seed: u32, crowded: bool) -> Pair {
     var a = drift(a0, encounter.time);
     var b = drift(b0, encounter.time);
     let m1 = a.material.x;
@@ -347,14 +370,30 @@ fn collide(a0: ClosedBody, b0: ClosedBody, encounter: Choice, seed: u32) -> Pair
     let normal_speed = dot(relative, normal);
     let directness = max(0.0, -normal_speed / max(speed, 1e-20));
     let remainder = params.rules.z - encounter.time;
+    let thermal_pair = params.rules.w != 0.0 && settling_material(a) && settling_material(b);
+    let settling_capture = encounter.category == SETTLING_CAPTURE;
+    let has_history = a.state.auxiliary != 0u || b.state.auxiliary != 0u;
+    let settling_rebound = thermal_pair && encounter.category == HIT && (crowded || has_history) && v2 <= 4.0 * escape;
     let gentle = v2 < 0.35 * escape && distance <= 1.2 * radii && a.state.kind == STAR && b.state.kind == STAR;
     let flyby = encounter.category == FLYBY && !gentle;
-    if !flyby && merge_allowed(a, b, v2, escape, encounter.category != HIT) {
+    if !settling_capture && !(settling_rebound && has_history) && !flyby && merge_allowed(a, b, v2, escape, encounter.category != HIT) {
         let product = merge(a, b, center, velocity, sa + sb + orbital);
         if params.profiles.y == 0u || a.state.kind != STAR || b.state.kind != STAR || length(product.spin) <= spin_limit(product) {
             b.material.x = 0.0;
             return Pair(drift(product, remainder), b);
         }
+    }
+    if settling_capture || settling_rebound {
+        if settling_capture && !crowded {
+            return Pair(drift(a, remainder), drift(b, remainder));
+        }
+        a.at = center;
+        b.at = center;
+        a.velocity = va;
+        b.velocity = vb;
+        a.spin = sa;
+        b.spin = sb;
+        return settle_contact(a, b, normal, distance, remainder, crowded, settling_capture);
     }
     if !flyby && a.state.kind == STAR && b.state.kind == STAR {
         let donor = min(m1, m2);
@@ -493,8 +532,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
     let a = path(i);
     let b = path(partner);
     let seed = i * 0x9e3779b9u ^ partner ^ params.nodes.w;
-    let pair = collide(a, b, choice, seed);
-    if choice.category != FLYBY { atomicAdd(&counters.resolved_count, 1u); }
+    let crowded = params.rules.w != 0.0 && max(choice.separation, choices[partner].separation) > 0.0;
+    let pair = collide(a, b, choice, seed, crowded);
+    if choice.category != FLYBY && (choice.category != SETTLING_CAPTURE || pair.b.material.x == 0.0) {
+        atomicAdd(&counters.resolved_count, 1u);
+    }
     if a.state.kind != HOLE && b.state.kind != HOLE {
         let center = unit(drift(a, choice.time).at + drift(b, choice.time).at);
         if choice.category == FLYBY { spark(center, seed); }

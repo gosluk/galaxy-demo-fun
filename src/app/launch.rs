@@ -7,6 +7,7 @@ pub(super) struct Overrides {
     pub star_retention: Option<StarRetention>,
     pub star_lifetime: Option<f32>,
     pub magnetic_strength: Option<f32>,
+    pub thermal_settling: bool,
 }
 
 pub(super) enum Launch {
@@ -19,6 +20,7 @@ pub(super) enum Launch {
         star_retention: Option<StarRetention>,
         star_lifetime: Option<f32>,
         magnetic_strength: Option<f32>,
+        thermal_settling: bool,
     },
 }
 
@@ -39,6 +41,7 @@ impl Launch {
 
         let mut scenario = None;
         let mut closed = false;
+        let mut thermal_settling = false;
         let mut antipode = None;
         let mut options = Vec::new();
         let mut star_retention = None;
@@ -68,6 +71,11 @@ impl Launch {
                     return Err("--closed-universe can only be specified once".into());
                 }
                 closed = true;
+            } else if arg == "--thermal-settling" {
+                if thermal_settling {
+                    return Err("--thermal-settling can only be specified once".into());
+                }
+                thermal_settling = true;
             } else if arg == "--antipode-distance" {
                 if antipode.is_some() {
                     return Err("--antipode-distance can only be specified once".into());
@@ -103,6 +111,9 @@ impl Launch {
         if !closed && antipode.is_some() {
             return Err("--antipode-distance requires --closed-universe".into());
         }
+        if !closed && thermal_settling {
+            return Err("--thermal-settling requires --closed-universe".into());
+        }
         let antipode = closed.then(|| antipode.unwrap_or_else(|| match star_retention {
             Some(StarRetention::Radius(radius)) if valid_antipode(f64::from(radius)) => f64::from(radius),
             _ => DEFAULT_ANTIPODE,
@@ -114,6 +125,7 @@ impl Launch {
             star_retention,
             star_lifetime,
             magnetic_strength,
+            thermal_settling,
         })
     }
 }
@@ -142,12 +154,13 @@ fn parse_star_lifetime(value: &str) -> Result<f32, String> {
 pub(super) fn print_help() {
     println!("Usage: galaxy [--scenario <name>] [--retention-radius <units|off>] [--star-lifetime <seconds>]");
     println!("              [--magnetic-strength <0..8>] [scenario options]");
-    println!("              [--closed-universe [--antipode-distance <units>]]");
+    println!("              [--closed-universe [--antipode-distance <units>] [--thermal-settling]]");
     println!("       galaxy --list-scenarios");
     println!("       galaxy --help");
     println!("\nOmit --scenario to choose a scenario in the startup window.");
     println!("--retention-radius overrides the scenario's object-removal distance from the center of mass.");
     println!("--closed-universe selects spherical space. The antipode distance defaults to 100 units or the supplied retention distance if in range.");
+    println!("--thermal-settling lets repeatedly colliding gas and debris cool and merge in the closed GPU engine.");
     println!("--star-lifetime sets how many simulated seconds a fresh reference-mass star lives (default {DEFAULT_STAR_LIFETIME}).");
     println!("--magnetic-strength scales magnetic deflection (default 1, use 0 to disable).");
     println!("\nScenario options:");
@@ -210,6 +223,18 @@ mod tests {
             assert_eq!(options, ["--impact", "0.85"]);
             assert_eq!(star_retention, None);
             assert_eq!(star_lifetime, None);
+        }
+    }
+
+    #[test]
+    fn thermal_settling_is_an_explicit_closed_option() {
+        assert!(parse(&["--thermal-settling"]).is_err());
+        assert!(parse(&["--closed-universe", "--thermal-settling", "--thermal-settling"]).is_err());
+        for (args, expected) in [
+            (&["--closed-universe"][..], false),
+            (&["--thermal-settling", "--closed-universe"][..], true),
+        ] {
+            assert!(matches!(parse(args), Ok(Launch::Run { thermal_settling, .. }) if thermal_settling == expected));
         }
     }
 

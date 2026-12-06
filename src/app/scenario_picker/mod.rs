@@ -67,6 +67,7 @@ pub(super) fn choose(values: Vec<f64>, overrides: Overrides, antipode: Option<f6
                     Some(Action::Page(direction)) => form.turn_page(direction),
                     Some(Action::Reset) => form.reset(),
                     Some(Action::ToggleClosed) => form.toggle_closed(),
+                    Some(Action::ToggleThermalSettling) => form.toggle_thermal_settling(),
                     Some(Action::Start) => start = true,
                     None => form.focus = None,
                 }

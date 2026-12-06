@@ -25,7 +25,7 @@ fn display_body(index: u32) -> DisplayBody {
     // The common stellar and magnetic appearance helpers only need the spin
     // magnitude. The actual tangent direction is kept in the display record.
     let material = Body(vec4(0.0, 0.0, 0.0, closed.material.x), vec4(0.0, 0.0, 0.0, contact),
-        unpack_style(closed.state.style), vec3(length(spin), 0.0, 0.0), u32(closed.state.burst_pending),
+        unpack_style(closed.state.style), vec3(length(spin), 0.0, 0.0), select(0u, closed.state.auxiliary, kind == BLACK_HOLE),
         kind, closed.material.w, closed.material.z, closed.state.activity);
     return DisplayBody(at, v, spin, material);
 }

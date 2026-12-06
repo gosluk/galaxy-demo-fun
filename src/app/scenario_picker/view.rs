@@ -49,6 +49,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 const CLOSED: Rect = Rect(LEFT, 319, 230, 31);
+const THERMAL_SETTLING: Rect = Rect(LEFT, 420, 230, 31);
 const RESET: Rect = Rect(LEFT, 569, 128, 33);
 const SAVE: Rect = Rect(398, 569, 96, 33);
 const LOAD: Rect = Rect(502, 569, 96, 33);
@@ -91,6 +92,7 @@ pub(super) enum Action {
     Page(isize),
     Reset,
     ToggleClosed,
+    ToggleThermalSettling,
     Start,
 }
 
@@ -119,6 +121,9 @@ impl Screen {
             }
         }
         if form.tab == Tab::Shared && CLOSED.contains(x, y) { return Some(Action::ToggleClosed); }
+        if form.tab == Tab::Shared && form.closed && THERMAL_SETTLING.contains(x, y) {
+            return Some(Action::ToggleThermalSettling);
+        }
         for (slot, index) in form.visible().enumerate() {
             let (minus, value, plus) = field_parts(field_rect(slot));
             if minus.contains(x, y) { return Some(Action::Step(index, -1)); }
@@ -230,24 +235,13 @@ impl Screen {
             self.button(NEXT, "Next", PANEL, if form.page + 1 < form.page_count() { TEXT } else { BORDER });
         }
         if form.tab == Tab::Shared {
-            let square = Rect(CLOSED.0 + 1, CLOSED.1 + 6, 19, 19);
-            self.rect(square, if form.closed { PRIMARY } else { BORDER });
+            self.checkbox(CLOSED, "Closed universe", form.closed);
             if form.closed {
-                for offset in 0..4 {
-                    self.rect(Rect(square.0 + 4 + offset, square.1 + 8 + offset, 2, 2), TEXT);
-                }
-                for offset in 0..8 {
-                    self.rect(Rect(square.0 + 7 + offset, square.1 + 11 - offset, 2, 2), TEXT);
-                }
-            } else {
-                self.rect(Rect(square.0 + 1, square.1 + 1, 17, 17), INPUT);
-            }
-            self.text(CLOSED.0 + 28, CLOSED.1 + 21, "Closed universe", 18.0, TEXT);
-            if form.closed {
-                self.wrapped(LEFT, 386, 620,
-                    "Use spherical space with no edge. A full great-circle trip is twice the distance to the antipode. Gravity and contact physics run in a separate engine.", 18.0);
-                self.wrapped(LEFT, 448, 620,
-                    "Both modes share the GPU renderer and controls. Closed mode follows the curvature of the universe.", 18.0);
+                self.wrapped(LEFT, 375, 620,
+                    "Spherical space has no edge. A full great-circle trip is twice the distance to the antipode.", 18.0);
+                self.checkbox(THERMAL_SETTLING, "Thermal settling", form.thermal_settling);
+                self.wrapped(LEFT, 476, 620,
+                    "Repeated impacts heat crowded gas and debris. As the material cools, bound particles can merge into larger clumps.", 18.0);
                 return;
             }
             self.wrapped(LEFT, 359, 620,
@@ -258,6 +252,22 @@ impl Screen {
             let note = format!("Scenario default: {} units. Choose Keep all to disable deletion.", form.scenario_radius());
             self.text(LEFT, 516, &note, 17.0, MUTED);
         }
+    }
+
+    fn checkbox(&mut self, rect: Rect, label: &str, checked: bool) {
+        let square = Rect(rect.0 + 1, rect.1 + 6, 19, 19);
+        self.rect(square, if checked { PRIMARY } else { BORDER });
+        if checked {
+            for offset in 0..4 {
+                self.rect(Rect(square.0 + 4 + offset, square.1 + 8 + offset, 2, 2), TEXT);
+            }
+            for offset in 0..8 {
+                self.rect(Rect(square.0 + 7 + offset, square.1 + 11 - offset, 2, 2), TEXT);
+            }
+        } else {
+            self.rect(Rect(square.0 + 1, square.1 + 1, 17, 17), INPUT);
+        }
+        self.text(rect.0 + 28, rect.1 + 21, label, 18.0, TEXT);
     }
 
     fn draw_shortcuts(&mut self) {
@@ -365,6 +375,7 @@ mod tests {
     #[test]
     fn geometry_checkbox_is_only_available_in_shared_settings() {
         let mut form = Form::new(DEFAULT.defaults(), Overrides {
+            thermal_settling: false,
             star_retention: None, star_lifetime: None, magnetic_strength: None,
         }, None);
         let mut screen = Screen::new();
@@ -372,11 +383,14 @@ mod tests {
         assert!(!matches!(screen.action(&form, x, y), Some(Action::ToggleClosed)));
         form.set_tab(Tab::Shared);
         assert!(matches!(screen.action(&form, x, y), Some(Action::ToggleClosed)));
+        let (tx, ty) = (THERMAL_SETTLING.0 + 2, THERMAL_SETTLING.1 + 7);
+        assert!(screen.action(&form, tx, ty).is_none());
         screen.draw(&form);
         let unchecked = screen.pixels[y * WIDTH + x];
         form.toggle_closed();
         screen.draw(&form);
         assert_ne!(screen.pixels[y * WIDTH + x], unchecked);
+        assert!(matches!(screen.action(&form, tx, ty), Some(Action::ToggleThermalSettling)));
         assert_eq!(form.selection().unwrap().antipode, Some(100.0));
     }
 }

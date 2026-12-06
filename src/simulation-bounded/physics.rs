@@ -266,6 +266,7 @@ mod tests {
         let size = scene.bodies.len();
         let mut universe = crate::simulation_bounded::initialize(
             &scene, crate::simulation_bounded::DEFAULT_ANTIPODE, scenario, &values, None, None,
+            std::env::var_os("GALAXY_CLOSED_BENCH_THERMAL").as_deref() == Some(std::ffi::OsStr::new("1")),
         );
         if std::env::var_os("GALAXY_CLOSED_CPU").as_deref() != Some(std::ffi::OsStr::new("1")) {
             universe.start_gpu().unwrap();

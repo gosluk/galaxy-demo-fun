@@ -60,6 +60,7 @@ pub(super) struct Form {
     drafts: Vec<Vec<Field>>,
     shared: [Field; 4],
     pub closed: bool,
+    pub thermal_settling: bool,
     antipode: Field,
 }
 
@@ -89,11 +90,17 @@ impl Form {
         ];
         let closed = antipode.is_some();
         let antipode = antipode.unwrap_or_else(|| if valid_antipode(radius) { radius } else { DEFAULT_ANTIPODE });
-        Self { selected, tab: Tab::Scenario, page: 0, focus: None, status: None, drafts, shared, closed, antipode: antipode_field(antipode) }
+        Self { selected, tab: Tab::Scenario, page: 0, focus: None, status: None, drafts, shared, closed, antipode: antipode_field(antipode),
+            thermal_settling: overrides.thermal_settling }
     }
 
     pub fn toggle_closed(&mut self) {
         self.closed = !self.closed;
+        self.focus = None;
+    }
+
+    pub fn toggle_thermal_settling(&mut self) {
+        self.thermal_settling = !self.thermal_settling;
         self.focus = None;
     }
 
@@ -186,6 +193,7 @@ impl Form {
             }
             Tab::Shared => {
                 self.closed = false;
+                self.thermal_settling = false;
                 self.antipode = antipode_field(DEFAULT_ANTIPODE);
                 for field in &mut self.shared {
                     field.text = field.spec.default.to_string();
@@ -224,7 +232,7 @@ impl Form {
     }
 
     fn encode_setup(&self) -> String {
-        let mut data = format!("galaxy-setup-v2\n{}\n", self.scenario().id);
+        let mut data = format!("galaxy-setup-v3\n{}\n", self.scenario().id);
         for field in &self.drafts[self.selected] { data.push_str(&format!("{}\t{}\n", field.spec.label, field.text)); }
         data.push_str("[shared]\n");
         for field in &self.shared {
@@ -233,14 +241,16 @@ impl Form {
         }
         let antipode = self.antipode.value().unwrap_or(DEFAULT_ANTIPODE);
         data.push_str(&format!("Closed universe\t{}\n{}\t{antipode}\n", u8::from(self.closed), self.antipode.spec.label));
+        data.push_str(&format!("Thermal settling\t{}\n", u8::from(self.thermal_settling)));
         data
     }
 
     fn decode_setup(&mut self, data: &str) -> Result<(), String> {
         let mut lines = data.lines();
-        let v2 = match lines.next() {
-            Some("galaxy-setup-v2") => true,
-            Some("galaxy-setup-v1") => false,
+        let version = match lines.next() {
+            Some("galaxy-setup-v3") => 3,
+            Some("galaxy-setup-v2") => 2,
+            Some("galaxy-setup-v1") => 1,
             _ => return Err("Unsupported setup format".into()),
         };
         let id = lines.next().ok_or("Missing scenario")?;
@@ -251,7 +261,7 @@ impl Form {
         if lines.next() != Some("[shared]") { return Err("Missing shared settings".into()); }
         for field in &mut shared { read_field(&mut lines, field)?; }
         let mut antipode = antipode_field(DEFAULT_ANTIPODE);
-        let closed = if v2 {
+        let closed = if version >= 2 {
             let closed = match lines.next() {
                 Some("Closed universe\t1") => true,
                 Some("Closed universe\t0") => false,
@@ -259,6 +269,15 @@ impl Form {
             };
             read_field(&mut lines, &mut antipode)?;
             closed
+        } else {
+            false
+        };
+        let thermal_settling = if version >= 3 {
+            match lines.next() {
+                Some("Thermal settling\t1") => true,
+                Some("Thermal settling\t0") => false,
+                _ => return Err("Invalid thermal settling setting".into()),
+            }
         } else {
             false
         };
@@ -270,6 +289,7 @@ impl Form {
         self.shared = shared;
         self.antipode = antipode;
         self.closed = closed;
+        self.thermal_settling = thermal_settling;
         self.set_tab(Tab::Scenario);
         Ok(())
     }
@@ -389,6 +409,7 @@ impl Form {
                 star_retention,
                 star_lifetime: Some(star_lifetime as f32),
                 magnetic_strength: Some(magnetic_strength as f32),
+                thermal_settling: self.closed && self.thermal_settling,
             },
         })
     }
@@ -480,6 +501,7 @@ mod tests {
             star_retention: None,
             star_lifetime: Some(7200.0),
             magnetic_strength: None,
+            thermal_settling: false,
         }, None)
     }
 
@@ -491,6 +513,7 @@ mod tests {
         assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));
 
         form.toggle_closed();
+        form.toggle_thermal_settling();
         assert_eq!(form.field_count(), 3);
         form.field_mut(ANTIPODE).text = "40".into();
         let encoded = form.encode_setup();
@@ -502,12 +525,19 @@ mod tests {
         form.decode_setup(&encoded).unwrap();
         let selection = form.selection().unwrap();
         assert_eq!(selection.antipode, Some(40.0));
+        assert!(selection.overrides.thermal_settling);
         assert_eq!(selection.overrides.star_retention, None);
         assert_eq!(selection.overrides.star_lifetime, Some(7200.0));
         form.toggle_closed();
+        assert!(!form.selection().unwrap().overrides.thermal_settling);
         assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));
 
-        let old = encoded.split("Closed universe\t").next().unwrap().replace("galaxy-setup-v2", "galaxy-setup-v1");
+        let v2 = encoded.split("Thermal settling\t").next().unwrap().replace("galaxy-setup-v3", "galaxy-setup-v2");
+        form.decode_setup(&v2).unwrap();
+        assert_eq!(form.selection().unwrap().antipode, Some(40.0));
+        assert!(!form.selection().unwrap().overrides.thermal_settling);
+
+        let old = encoded.split("Closed universe\t").next().unwrap().replace("galaxy-setup-v3", "galaxy-setup-v1");
         form.decode_setup(&old).unwrap();
         assert_eq!(form.selection().unwrap().antipode, None);
         assert_eq!(form.selection().unwrap().overrides.star_retention, Some(StarRetention::Radius(110.0)));

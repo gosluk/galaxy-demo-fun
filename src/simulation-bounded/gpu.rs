@@ -22,6 +22,7 @@ const SHADER: &str = concat!(
     include_str!("body.wgsl"), "\n",
     include_str!("gravity.wgsl"), "\n",
     include_str!("state.wgsl"), "\n",
+    include_str!("settling.wgsl"), "\n",
     include_str!("contacts.wgsl"), "\n",
     include_str!("lifecycle.wgsl"), "\n",
     include_str!("gas.wgsl"), "\n",
@@ -105,7 +106,7 @@ struct GpuState {
     activity: f32,
     kind: f32,
     style: u32,
-    burst_pending: f32,
+    auxiliary: u32,
 }
 
 impl From<Particle> for GpuBody {
@@ -118,7 +119,7 @@ impl From<Particle> for GpuBody {
             velocity: p.velocity.map(|x| x as f32),
             spin: p.spin.map(|x| x as f32),
             material: [p.source.mass, p.radius, p.base_radius, p.hydrogen].map(|x| x as f32),
-            state: GpuState { activity: p.activity as f32, kind: p.kind as f32, style, burst_pending: p.burst_pending as f32 },
+            state: GpuState { activity: p.activity as f32, kind: p.kind as f32, style, auxiliary: p.burst_pending },
         }
     }
 }
@@ -136,7 +137,7 @@ impl GpuBody {
             kind: self.state.kind as u32,
             activity: f64::from(self.state.activity),
             appearance: std::array::from_fn(|i| f32::from(rgba[i]) / if i == 3 { 16.0 } else { 255.0 }),
-            burst_pending: self.state.burst_pending as u32,
+            burst_pending: if self.state.kind as u32 == BLACK_HOLE { self.state.auxiliary } else { 0 },
         }
     }
 }
@@ -265,7 +266,7 @@ impl GpuSimulation {
             spatial: [leaves, blocks, tiles, mesh_slots],
             stage: [0; 4],
             matter: [matter.reference_mass, matter.reference_radius, matter.capture_per_mass, matter.stellar_mass_limit * matter.reference_mass].map(|v| v as f32),
-            rules: [matter.lifetime as f32, matter.magnetic as f32, DT as f32, 0.0],
+            rules: [matter.lifetime as f32, matter.magnetic as f32, DT as f32, if matter.thermal_settling { 1.0 } else { 0.0 }],
             profiles: [matter.jet_profile, u32::from(matter.merger_first), u32::from(matter.gas_settling), u32::from(snapshot)],
         };
         let last = uniform_last(leaves);
@@ -672,6 +673,126 @@ mod tests {
         assert_eq!(damped.len(), 3);
         assert!(damped[0].velocity[0] < 0.75 * undamped[0].velocity[0]);
         assert!((damped[0].velocity[0] + damped[1].velocity[0]).abs() < 1e-7);
+    }
+
+    const SETTLING_TEST_RADIUS: f64 = 8.0;
+    const SETTLING_TEST_MASS: f64 = 0.01;
+    const SETTLING_REFERENCE_RADIUS: f64 = 0.015;
+
+    fn settling_gas(xyz: [f64; 3], motion: [f64; 3]) -> Particle {
+        let (at, velocity) = seed(xyz, motion, SETTLING_TEST_RADIUS);
+        body(Source { at, mass: SETTLING_TEST_MASS }, velocity, HYDROGEN_CLOUD,
+            2.8 * SETTLING_REFERENCE_RADIUS * SETTLING_TEST_MASS.cbrt())
+    }
+
+    fn settling_rules(count: usize) -> Matter {
+        let mut rules = matter(count);
+        rules.reference_radius = SETTLING_REFERENCE_RADIUS;
+        rules.thermal_settling = true;
+        rules
+    }
+
+    fn settling_snapshot(gpu: &mut GpuSimulation, rules: &Matter, step: u64) -> Vec<GpuBody> {
+        gpu.advance_with(SETTLING_TEST_RADIUS, 0.55, rules, step, true, true, |read, live| {
+            bytemuck::cast_slice::<u8, GpuBody>(read)[..live].to_vec()
+        }).unwrap()
+    }
+
+    #[test]
+    fn gpu_thermal_contacts_heat_and_settle_a_crowded_core() {
+        let Some(mut gpu) = pollster::block_on(GpuSimulation::new()).unwrap() else { return };
+        let mut particles = vec![
+            settling_gas([-0.0093, 0.0, 0.0], [0.83, 0.0, 0.0]),
+            settling_gas([0.0093, 0.0, 0.0], [-0.83, 0.0, 0.0]),
+            settling_gas([0.032, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        ];
+        for parcel in &mut particles {
+            parcel.kind = BURNING;
+            parcel.activity = -1.0;
+        }
+        // A smooth central potential keeps rebounding parcels in the core.
+        particles.push(body(Source { at: ORIGIN, mass: 1.2 }, [0.0; 4], BURNING, 0.0));
+        let rules = settling_rules(particles.len());
+        gpu.seed(&particles, &rules).unwrap();
+        let first = settling_snapshot(&mut gpu, &rules, 0);
+        assert_eq!(first.len(), 4);
+        for parcel in &first[..2] {
+            assert_ne!(parcel.state.auxiliary & 0xffff, 0, "impact generated heat");
+            assert_ne!(parcel.state.auxiliary >> 16, 0, "impact recorded crowding");
+            assert!(length(parcel.particle().spin) < 1e-12, "head-on impacts generate heat without torque");
+            assert!(parcel.velocity[0].abs() < 0.5, "rebound was damped");
+        }
+        let mut settled = false;
+        let mut saw_repeated_contacts = false;
+        for step in 1..150 {
+            let parcels = settling_snapshot(&mut gpu, &rules, step);
+            saw_repeated_contacts |= parcels.iter().any(|body| body.state.auxiliary >> 16 > 0x3e00);
+            let has_clump = parcels.iter().any(|body| body.state.activity < 0.0 && body.material[0] > 0.015);
+            let mass: f64 = parcels.iter().map(|body| f64::from(body.material[0])).sum();
+            assert!((mass - 1.23).abs() < 1e-7);
+            if has_clump {
+                settled = true;
+                break;
+            }
+        }
+        assert!(saw_repeated_contacts, "core accumulated multiple contacts before settling");
+        assert!(settled, "the bound core produces a heavier debris parcel");
+    }
+
+    #[test]
+    fn gpu_thermal_capture_checks_binding_heat_crowding_and_spin() {
+        use crate::simulation_bounded::geometry::{cross, transport};
+
+        let Some(mut gpu) = pollster::block_on(GpuSimulation::new()).unwrap() else { return };
+        let particles = [
+            settling_gas([-0.0107, 0.0, 0.0], [0.025, -0.004, 0.0]),
+            settling_gas([0.0107, 0.0, 0.0], [-0.025, 0.004, 0.0]),
+            settling_gas([0.0, 0.022, 0.0], [0.0; 3]),
+        ];
+        let mut rules = settling_rules(particles.len());
+        for (history_and_heat, nearby, high_speed, high_spin, expected) in [
+            (0x4000_0000, true, false, false, 2),
+            (0, true, false, false, 3),
+            (0x4000_3000, true, false, false, 3),
+            (0x4000_0000, false, false, false, 2),
+            (0x4000_0000, true, true, false, 3),
+            (0x4000_0000, true, false, true, 3),
+        ] {
+            let count = if nearby { 3 } else { 2 };
+            let mut input = particles;
+            if high_speed {
+                input[0].velocity = scale(input[0].velocity, 60.0);
+                input[1].velocity = scale(input[1].velocity, 60.0);
+                for parcel in &mut input[..2] {
+                    parcel.kind = BURNING;
+                    parcel.activity = -1.0;
+                }
+            }
+            if high_spin {
+                input[0].spin[2] = 0.001;
+                input[1].spin[2] = 0.001;
+            }
+            gpu.seed(&input[..count], &rules).unwrap();
+            let mut resident: Vec<_> = input[..count].iter().copied().map(GpuBody::from).collect();
+            resident[0].state.auxiliary = history_and_heat;
+            gpu.queue.write_buffer(&gpu.bodies(), 0, bytemuck::cast_slice(&resident));
+            let output = settling_snapshot(&mut gpu, &rules, 0);
+            assert_eq!(output.len(), expected, "heat/history {history_and_heat:#x}, nearby {nearby}, high speed {high_speed}, high spin {high_spin}");
+            if count == 3 && expected == 2 {
+                let remnant = output[0].particle();
+                assert!((remnant.source.mass - 0.02).abs() < 1e-8);
+                let frame = |p: Particle| transport(p.source.at, ORIGIN, p.velocity);
+                let relative = add(frame(input[1]), scale(frame(input[0]), -1.0));
+                let angular = scale(cross(ORIGIN, [1.0, 0.0, 0.0, 0.0], relative), 0.005 * 0.0214);
+                let spin = transport(remnant.source.at, ORIGIN, remnant.spin);
+                assert!(length(add(spin, scale(angular, -1.0))) < 1e-8);
+            }
+            if high_speed {
+                assert!(output[0].velocity[0] < -1.0 && output[1].velocity[0] > 1.0);
+            }
+        }
+        rules.thermal_settling = false;
+        assert_eq!(gpu.step(&particles, SETTLING_TEST_RADIUS, 0.55, &rules, 0).unwrap().len(), 3);
     }
 
     #[test]

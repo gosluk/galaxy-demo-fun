@@ -16,7 +16,7 @@ fn live(body: ClosedBody) -> bool {
 fn valid(body: ClosedBody) -> bool {
     return all(abs(body.at) <= vec4(HUGE)) && all(abs(body.velocity) <= vec4(HUGE))
         && all(abs(body.spin) <= vec4(HUGE)) && all(abs(body.material) <= vec4(HUGE))
-        && all(abs(vec3(body.state.activity, body.state.kind, body.state.burst_pending)) <= vec3(HUGE));
+        && all(abs(vec2(body.state.activity, body.state.kind)) <= vec2(HUGE));
 }
 
 var<workgroup> ranks: array<u32, 64>;

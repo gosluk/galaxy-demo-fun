@@ -12,7 +12,7 @@ struct Params {
     stage: vec4<u32>,
     // Reference mass, reference radius, capture radius per mass, stellar cap.
     matter: vec4<f32>,
-    // Lifetime, magnetic strength, timestep, unused.
+    // Lifetime, magnetic strength, timestep, thermal settling enabled.
     rules: vec4<f32>,
     // Jet profile, merger-first profile, gas settling, display snapshot.
     profiles: vec4<u32>,
@@ -37,6 +37,7 @@ struct Choice {
     partner: u32,
     category: u32,
     time: f32,
+    // Flyby ranking score during selection, then the local crowding flag.
     separation: f32,
     gas_rate: f32,
 }

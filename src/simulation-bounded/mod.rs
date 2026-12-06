@@ -29,6 +29,7 @@ pub(crate) fn initialize(
     values: &[f64],
     star_lifetime: Option<f32>,
     magnetic_strength: Option<f32>,
+    thermal_settling: bool,
 ) -> Universe {
     let radius = antipode / std::f64::consts::PI;
     let reference_radius = f64::from(scene.reference_radius());
@@ -41,6 +42,7 @@ pub(crate) fn initialize(
     );
     matter.merger_first = scenario.id == "base";
     matter.gas_settling = scenario.id == "hydrogen-cloud";
+    matter.thermal_settling = thermal_settling;
     for (parameter, &value) in scenario.parameters.iter().zip(values) {
         match parameter.label {
             "Jet profile" => {
