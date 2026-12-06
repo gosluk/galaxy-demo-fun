@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="382" viewBox="0 0 900 382" role="img" aria-labelledby="title description">
+  <title id="title">Perspective views of Cartesian space and the closed universe</title>
+  <desc id="description">A straight Cartesian trajectory exits a spherical deletion region. A sphere surface serves as a lower-dimensional analogy for the closed three-sphere. A great-circle trajectory passes through the opposite point and returns to its start. Dashed arcs show the far side.</desc>
+  <defs>
+    <radialGradient id="ball" cx="35%" cy="26%" r="78%">
+      <stop stop-color="#2b4763"/>
+      <stop offset="1" stop-color="#14253a"/>
+    </radialGradient>
+    <radialGradient id="globe" cx="32%" cy="27%" r="80%">
+      <stop stop-color="#245d66"/>
+      <stop offset="1" stop-color="#142b42"/>
+    </radialGradient>
+    <marker id="axis-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#a5b4c8"/>
+    </marker>
+    <marker id="path-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#5eead4"/>
+    </marker>
+  </defs>
+  <g font-family="system-ui, sans-serif">
+    <rect x="1" y="1" width="898" height="380" rx="16" fill="#0f172a" stroke="#475569"/>
+    <path d="M450 25V356" stroke="#334155"/>
+    <g fill="#f8fafc" font-size="24" font-weight="700">
+      <text x="28" y="42">Cartesian space</text>
+      <text x="478" y="42">Closed universe</text>
+    </g>
+    <g fill="#cbd5e1" font-size="16">
+      <text x="28" y="69">Spherical deletion region in flat 3D space</text>
+      <text x="478" y="69">Sphere surface analogy for a 3-sphere</text>
+    </g>
+
+    <circle cx="211" cy="198" r="97" fill="url(#ball)" stroke="#a5b4c8" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <path d="M117 222A97 32 -14 0 1 305 174" fill="none" stroke="#8da6bf" stroke-opacity=".5" stroke-dasharray="4 6"/>
+    <path d="M117 222A97 32 -14 0 0 305 174" fill="none" stroke="#8da6bf" stroke-opacity=".55"/>
+    <g fill="none" stroke="#a5b4c8" stroke-opacity=".75" stroke-width="1.5" marker-end="url(#axis-arrow)">
+      <path d="M211 198H362"/>
+      <path d="M211 198V91"/>
+      <path d="M211 198L96 279"/>
+    </g>
+    <g fill="#a5b4c8" font-size="15">
+      <text x="371" y="203">x</text>
+      <text x="220" y="101">z</text>
+      <text x="79" y="292">y</text>
+    </g>
+    <circle cx="211" cy="198" r="4" fill="#f8fafc"/>
+    <text x="221" y="224" fill="#e2e8f0" font-size="14">Center of mass</text>
+    <path d="M130 160H300" fill="none" stroke="#5eead4" stroke-width="3" marker-end="url(#path-arrow)"/>
+    <path d="M301 160H392" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 5"/>
+    <circle cx="300.25" cy="160" r="4.5" fill="#fbbf24"/>
+    <path d="M303 155L320 132H338" fill="none" stroke="#fbbf24"/>
+    <text x="343" y="136" fill="#fbbf24" font-size="14">Deleted</text>
+    <text x="28" y="348" fill="#e2e8f0" font-size="16">Space continues past the “Delete beyond” limit.</text>
+
+    <circle cx="675" cy="198" r="100" fill="url(#globe)" stroke="#87a8b7" stroke-width="1.4"/>
+    <ellipse cx="675" cy="198" rx="43" ry="100" fill="none" stroke="#83a7b7" stroke-opacity=".46"/>
+    <path d="M575 198Q675 260 775 198 M590 146Q675 194 760 146 M590 250Q675 282 760 250" fill="none" stroke="#83a7b7" stroke-opacity=".46"/>
+    <g transform="rotate(-22 675 198)" fill="none" stroke="#5eead4" stroke-width="3">
+      <path d="M775 198A100 40 0 0 0 575 198" stroke-dasharray="7 6" stroke-opacity=".65"/>
+      <path d="M575 198A100 40 0 0 0 675 238" marker-end="url(#path-arrow)"/>
+      <path d="M675 238A100 40 0 0 0 775 198"/>
+    </g>
+    <circle cx="582.3" cy="235.5" r="5" fill="#f8fafc"/>
+    <circle cx="767.7" cy="160.5" r="5" fill="#fbbf24"/>
+    <path d="M579 240L555 264H518 M772 157L794 133H808" fill="none" stroke="#a5b4c8"/>
+    <text x="479" y="285" fill="#f8fafc" font-size="14">Start / return</text>
+    <text x="804" y="123" fill="#fbbf24" font-size="14">Antipode</text>
+    <text x="478" y="335" fill="#e2e8f0" font-size="16">A locally straight path loops back to its start.</text>
+    <text x="478" y="358" fill="#cbd5e1" font-size="14">Half loop = distance to antipode · Full loop = twice that</text>
+  </g>
+</svg>

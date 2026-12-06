@@ -5,6 +5,33 @@ A galaxy simulation rendered with wgpu. The default scenario, `base`, starts two
 ![alt text](image.png)
 ![alt text](image-1.png)
 
+## Simulation modes
+
+The simulation offers two modes. Choose one in **Shared settings** before starting.
+
+- **Classic Cartesian** is the default. Bodies move through flat 3D space. With **Delete beyond** enabled, the simulation removes bodies that pass the selected distance from the system’s center of mass.
+- **Closed universe** uses a finite 3-sphere with no edge. Follow a locally straight path far enough and you return to your starting point.
+
+![Cartesian space with a deletion limit and a great-circle path through the antipode in a closed universe](docs/universe-geometries.svg)
+
+![Perspective view of the Cartesian deletion sphere and a great circle wrapping around a sphere surface](docs/universe-geometries-3d.svg)
+
+*The globe’s two-dimensional surface is a visual analogy for the simulation’s three-dimensional closed space.*
+
+Check **Closed universe** in **Shared settings** before starting. The **Distance to antipode** field sets the farthest possible distance between two points. A setting of 100 units gives a straight loop of 200 units. The checkbox and distance are saved with the setup.
+
+```sh
+cargo run --release --locked -- --scenario magnetar-ejecta --closed-universe --antipode-distance 6
+```
+
+The closed engine maps each scenario onto a fixed 3-sphere. Very small universes can fold the initial scene around the antipode and change its starting geometry. WGSL computes gravity, movement, magnetic forces, swept encounters, gas settling, stellar evolution, and jets. Velocities and spins travel along geodesics, and close encounters are resolved in a local tangent frame. The gas neighborhood sampling and collision outcomes are adapted to curved space.
+
+The selected wgpu compute adapter also builds the spatial hierarchy and gravity mesh, finds magnetic sources, and compacts the body list for the next step. The simulation keeps body state on the adapter after startup. The closed and Cartesian modes share the resizable GPU renderer, HUD, and controls. The renderer draws directly from the GPU body buffer with a spherical camera projection for the closed universe. Software Vulkan runs the same shaders on the CPU. Set `GALAXY_CLOSED_CPU=1` to use the separate CPU reference implementation.
+
+Press **F1** for cyan velocity arrows, **F2** for amber spin arrows, and **F3** for purple magnetic field lines. The same overlays trace the curved motion and field geometry in closed mode. **F** follows the main mass concentration.
+
+## Getting started
+
 ```sh
 cargo run --release
 cargo run --release -- --list-scenarios
@@ -57,20 +84,6 @@ The three per-object overlays start off and can be toggled independently.
 | `F1` | Cyan velocity arrows. Each shaft shows how far the body would move in 0.15 simulated seconds at its current velocity. Dark matter arrows are faint. |
 | `F2` | Amber spin arrows. Each points along the body's spin axis and grows with angular momentum relative to its reference spin limit, using a compressed scale. |
 | `F3` | Violet dipole loops. Their size and brightness show relative magnetic strength. They include the modeled twist around active black holes and follow `--magnetic-strength`. |
-
-## Closed universe
-
-Check **Closed universe** in **Shared settings** before starting. The **Distance to antipode** field sets the farthest possible distance between two points. A setting of 100 units gives a straight loop of 200 units. The checkbox and distance are saved with the setup. Uncheck it to use the Cartesian engine and its **Delete beyond** setting on the next run.
-
-```sh
-cargo run --release --locked -- --scenario magnetar-ejecta --closed-universe --antipode-distance 6
-```
-
-The closed engine maps each scenario onto a fixed 3-sphere. Very small universes can fold the initial scene around the antipode and change its starting geometry. WGSL computes gravity, movement, magnetic forces, swept encounters, gas settling, stellar evolution, and jets. Velocities and spins travel along geodesics, and close encounters are resolved in a local tangent frame. The gas neighborhood sampling and collision outcomes are adapted to curved space.
-
-The selected wgpu compute adapter also builds the spatial hierarchy and gravity mesh, finds magnetic sources, and compacts the body list for the next step. The simulation keeps body state on the adapter after startup. The closed and Cartesian modes share the resizable GPU renderer, HUD, and controls. The renderer draws directly from the GPU body buffer with a spherical camera projection for the closed universe. Software Vulkan runs the same shaders on the CPU. Set `GALAXY_CLOSED_CPU=1` to use the separate CPU reference implementation.
-
-Press **F1** for cyan velocity arrows, **F2** for amber spin arrows, and **F3** for purple magnetic field lines. The same overlays trace the curved motion and field geometry in closed mode. **F** follows the main mass concentration.
 
 ## The stellar cycle
 

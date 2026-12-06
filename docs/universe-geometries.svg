@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="350" viewBox="0 0 900 350" role="img" aria-labelledby="title description">
+  <title id="title">Cartesian space and closed universe</title>
+  <desc id="description">In Cartesian space a straight path crosses the deletion limit centered on the system's mass. In a closed universe a locally straight path follows a great circle through the antipode and returns to its start. The circle shows one path on the three-sphere.</desc>
+  <defs>
+    <marker id="gray-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10Z" fill="#a5b4c8"/>
+    </marker>
+    <marker id="cyan-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#5eead4"/>
+    </marker>
+  </defs>
+  <g font-family="system-ui, sans-serif">
+    <rect x="1" y="1" width="898" height="348" rx="16" fill="#0f172a" stroke="#475569"/>
+    <path d="M450 25V325" stroke="#334155"/>
+    <g fill="#f8fafc" font-size="24" font-weight="700">
+      <text x="28" y="42">Cartesian space</text>
+      <text x="478" y="42">Closed universe</text>
+    </g>
+    <g font-size="16" fill="#cbd5e1">
+      <text x="28" y="69">Flat 3D space</text>
+      <text x="478" y="69">One great-circle path on a 3-sphere</text>
+    </g>
+    <g stroke="#64748b" fill="none" stroke-width="1.5" marker-end="url(#gray-arrow)">
+      <path d="M50 220H399"/>
+      <path d="M182 283V104"/>
+    </g>
+    <g fill="#a5b4c8" font-size="14">
+      <text x="404" y="225">x</text>
+      <text x="192" y="108">y</text>
+    </g>
+    <circle cx="182" cy="220" r="81" fill="none" stroke="#a5b4c8" stroke-width="1.5" stroke-dasharray="5 5"/>
+    <circle cx="182" cy="220" r="4" fill="#f1f5f9"/>
+    <text x="197" y="247" fill="#cbd5e1" font-size="14">Center of mass</text>
+    <path d="M71 188H255" stroke="#5eead4" stroke-width="3" marker-end="url(#cyan-arrow)"/>
+    <path d="M257 188H390" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 5"/>
+    <circle cx="256" cy="188" r="4" fill="#fbbf24"/>
+    <path d="M256 182L278 155H299" stroke="#fbbf24" fill="none"/>
+    <text x="306" y="159" fill="#fbbf24" font-size="14">Deleted</text>
+    <text x="28" y="328" fill="#e2e8f0" font-size="16">Dashed circle shows the “Delete beyond” limit.</text>
+    <circle cx="674" cy="206" r="87" fill="none" stroke="#5eead4" stroke-width="3"/>
+    <path d="M674 119a87 87 0 0 1 61.5 25.5 M674 293a87 87 0 0 1 -61.5 -25.5" fill="none" stroke="#5eead4" stroke-width="3" marker-end="url(#cyan-arrow)"/>
+    <circle cx="587" cy="206" r="5" fill="#f8fafc"/>
+    <circle cx="761" cy="206" r="5" fill="#fbbf24"/>
+    <text x="573" y="211" text-anchor="end" fill="#f8fafc" font-size="14">Start / return</text>
+    <text x="775" y="211" fill="#fbbf24" font-size="14">Antipode</text>
+    <text x="674" y="201" text-anchor="middle" fill="#e2e8f0" font-size="15">Half loop = D</text>
+    <text x="674" y="222" text-anchor="middle" fill="#e2e8f0" font-size="15">Full loop = 2D</text>
+    <text x="478" y="328" fill="#e2e8f0" font-size="16">D is the distance to the antipode.</text>
+  </g>
+</svg>

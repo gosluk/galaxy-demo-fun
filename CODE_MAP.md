@@ -1,6 +1,6 @@
 # Galaxy demo code map
 
-Start here to find where a change belongs. [README.md](README.md) describes how to run the demo and use its controls. [AGENTS.md](AGENTS.md) describes how to maintain this map.
+Start here to find where a change belongs. [README.md](README.md) describes how to run the demo and use its controls. Its Simulation modes section, directly below the screenshots, uses [the path diagram](docs/universe-geometries.svg) and [the perspective diagram](docs/universe-geometries-3d.svg). [AGENTS.md](AGENTS.md) describes how to maintain this map.
 
 ## Where to make a change
 
