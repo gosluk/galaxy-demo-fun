@@ -3,6 +3,7 @@
 A galaxy simulation rendered with wgpu. The default scenario, `base`, starts two rotating stellar discs and their dark matter haloes on a bound orbit. After initialization, both groups evolve in a shared gravitational field.
 
 ![alt text](image.png)
+![alt text](image-1.png)
 
 ```sh
 cargo run --release
