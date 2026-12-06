@@ -36,7 +36,8 @@ fn emit_jets(index: u32) {
     }
     // Use independent draws and update the same hole after each ejection.
     for (var packet = 0u; packet < packets; packet++) {
-        if bodies[index].burst_pending != 0u || bodies[index].base_radius == hole_burst_radius() { break; }
+        if p.black_hole_bursts != 0u &&
+            (bodies[index].burst_pending != 0u || bodies[index].base_radius == hole_burst_radius()) { break; }
         emit_jet(index, seed ^ (packet * 0x94d049bbu));
     }
 }

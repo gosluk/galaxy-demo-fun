@@ -19,6 +19,7 @@ struct Params {
     magnetic_strength: f32,
     gas_settling: u32,
     stellar_merger_first: u32,
+    black_hole_bursts: u32,
 }
 
 struct Counters {
@@ -368,7 +369,9 @@ fn merged_material(a: Body, b: Body) -> Material {
             select(0.0, b.activity, b.kind == BLACK_HOLE));
         let gas_mass = select(0.0, a.position_mass.w, a.kind == HYDROGEN_CLOUD) +
             select(0.0, b.position_mass.w, b.kind == HYDROGEN_CLOUD);
-        let flux = min(1.0, stored_flux + 0.5 * gas_mass / p.reference_mass);
+        // Ordinary accretion replenishes the field up to one. Keep any
+        // stronger field inherited from a recent supernova until it decays.
+        let flux = max(stored_flux, min(1.0, stored_flux + 0.5 * gas_mass / p.reference_mass));
         return Material(BLACK_HOLE, 0.0, false, flux);
     }
     if a.kind == NEUTRON || b.kind == NEUTRON {
@@ -400,7 +403,7 @@ fn coalesce(first: u32, second: u32, impact: Impact) -> u32 {
     let style = mix(a.appearance, b.appearance, impact.masses.y / total);
     var survivor = remnant(impact.center + impact.velocity * impact.remainder,
         impact.velocity, total, style, impact.angular, merged_material(a, b));
-    if a.kind == BLACK_HOLE || b.kind == BLACK_HOLE {
+    if p.black_hole_bursts != 0u && (a.kind == BLACK_HOLE || b.kind == BLACK_HOLE) {
         let previous = max(select(0., a.base_radius, a.kind == BLACK_HOLE),
             select(0., b.base_radius, b.kind == BLACK_HOLE));
         let crossed = crossed_burst_radius(previous, survivor.base_radius);

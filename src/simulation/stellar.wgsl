@@ -66,8 +66,9 @@ fn initial_activity(mass: f32, mat: Material) -> f32 {
 fn remnant(position: vec3<f32>, velocity: vec3<f32>, mass: f32, style: vec4<f32>, spin: vec3<f32>, mat: Material) -> Body {
     let base = physical_base(mass, mat.kind);
     let radius = interaction_radius(mass, mat, base);
+    let arm_burst = p.black_hole_bursts != 0u && mat.kind == BLACK_HOLE && base >= hole_burst_radius();
     return Body(vec4(position, mass), vec4(velocity, radius), select(style, vec4(0.0), radius < 0.0),
-        spin, select(0u, BURST_JUST_ARMED, mat.kind == BLACK_HOLE && base >= hole_burst_radius()),
+        spin, select(0u, BURST_JUST_ARMED, arm_burst),
         mat.kind, mat.hydrogen, base, initial_activity(mass, mat));
 }
 
@@ -80,6 +81,10 @@ fn burn_fuel(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_
     if bodies[i].kind == BLACK_HOLE {
         // The field is supplied by surrounding plasma and disperses between captures.
         bodies[i].activity = max(0.0, bodies[i].activity - p.dt / 45.0);
+        if p.black_hole_bursts == 0u {
+            bodies[i].burst_pending = 0u;
+            return;
+        }
         // A triggering capture resolves as one hole for this step. An older
         // pending event survives further accretion even in a crowded core.
         if bodies[i].burst_pending == BURST_JUST_ARMED {
@@ -205,11 +210,19 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
         var spin_limit = breakup_angular_momentum(core, core_radius);
         if mat.kind == BLACK_HOLE {
             spin_limit = black_hole_spin_limit(core, core_radius);
-            // Ionized debris powers the initial field. The supply saturates
-            // with ejecta mass and decays through the normal black-hole path.
-            mat.field_state = 1.0 - exp(-ejecta / p.reference_mass);
         }
+        // The small core spins rapidly with the angular momentum it retains.
+        // Preserve the parent axis and send angular momentum above the limit into ejecta.
         let core_spin = limited_vector(star.spin, spin_limit);
+        let rotation = clamp(length(core_spin) / max(spin_limit, 1e-30), 0.0, 1.0);
+        if mat.kind == BLACK_HOLE {
+            // Ionized debris supplies the field. Rapid rotation amplifies it
+            // before the supply disperses through the normal black-hole path.
+            mat.field_state = (1.0 + rotation) * (1.0 - exp(-ejecta / p.reference_mass));
+        } else {
+            // Fast neutron stars are born with a magnetar-strength field.
+            mat.field_state = rotation;
+        }
         let parcel_spin = (star.spin - core_spin) / f32(count);
         if lane == 0u {
             // Paired rays and the optional final triple have zero net kick.

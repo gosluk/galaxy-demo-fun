@@ -9,9 +9,41 @@ fn near_burst_hole(rules: StellarRules, offset_in_reference_masses: f32) -> Body
 }
 
 #[test]
-fn growing_horizon_waits_for_all_4096_stars_and_preserves_randomized_spin() {
+fn growing_hole_keeps_accreting_past_the_burst_threshold_by_default() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);
+    let mut hole = near_burst_hole(rules, -0.5);
+    hole.spin = [0.; 3];
+    let mut input = vec![Body::zeroed(); 4097];
+    for _ in 0..2 {
+        let mut incoming = star(rules, hole.position_mass[0] + 0.001, 0., 0., 1.);
+        incoming.velocity_radius[..3].fill(0.);
+        input[0] = hole;
+        input[1] = incoming;
+        let (next, _) = step(&device, &queue, &input, rules, 1);
+        assert_eq!(next[0].kind, BLACK_HOLE);
+        assert_eq!(next[0].position_mass[3], hole.position_mass[3] + incoming.position_mass[3]);
+        assert!(next[0].base_radius > hole.base_radius);
+        assert!(next[0].velocity_radius[3] < hole.velocity_radius[3]);
+        assert_eq!(next[0].burst_pending, 0);
+        assert!(next[1..].iter().all(|body| body.position_mass[3] == 0.));
+        hole = next[0];
+    }
+    // A body snapshot made with bursts enabled can already carry a ready event.
+    hole.burst_pending = 2;
+    input[0] = hole;
+    input[1] = Body::zeroed();
+    let (next, _) = step(&device, &queue, &input, rules, 0);
+    assert_eq!(next[0].kind, BLACK_HOLE);
+    assert_eq!(next[0].position_mass[3], hole.position_mass[3]);
+    assert_eq!(next[0].burst_pending, 0);
+    assert!(next[1..].iter().all(|body| body.position_mass[3] == 0.));
+}
+
+#[test]
+fn growing_horizon_waits_for_all_4096_stars_and_preserves_randomized_spin() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules { black_hole_bursts: true, ..StellarRules::new(2.7e-8) };
     // The surviving slot originally belongs to the star, not the hole.
     let incoming = star(rules, 0.001, 0., 0.02, 1.);
     let mut hole = near_burst_hole(rules, -0.5);
@@ -67,7 +99,7 @@ fn growing_horizon_waits_for_all_4096_stars_and_preserves_randomized_spin() {
 #[test]
 fn jet_mass_loss_can_cross_the_horizon_threshold() {
     let Some((device, queue)) = gpu() else { return; };
-    let rules = StellarRules::new(2.7e-8);
+    let rules = StellarRules { black_hole_bursts: true, ..StellarRules::new(2.7e-8) };
     let mut input = vec![Body::zeroed(); 4100];
     input[4] = near_burst_hole(rules, 0.05); // Slot 4 emits on this seeded step.
     let (after, _) = step(&device, &queue, &input, rules, 0);
@@ -85,7 +117,7 @@ fn jet_mass_loss_can_cross_the_horizon_threshold() {
 #[test]
 fn pending_holes_and_supernovae_share_vacancies_without_partial_hole_bursts() {
     let Some((device, queue)) = gpu() else { return; };
-    let rules = StellarRules::new(2.7e-8);
+    let rules = StellarRules { black_hole_bursts: true, ..StellarRules::new(2.7e-8) };
     for (spare, bursts, gas) in [(4094, 0, 0), (4099, 1, 0), (8193, 2, 3)] {
         let mut input = vec![near_burst_hole(rules, 1.); 2];
         for (i, hole) in input.iter_mut().enumerate() {

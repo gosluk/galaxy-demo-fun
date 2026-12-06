@@ -82,6 +82,42 @@ fn compact_fields_deflect_plasma_without_adding_speed() {
 }
 
 #[test]
+fn faster_supernova_remnants_deflect_ionized_ejecta_more_strongly() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let mut input = vec![Body::zeroed(); 12];
+    for (i, mass_ratio) in [2., 2., 8., 8.].into_iter().enumerate() {
+        let mut parent = star(rules, 2. * i as f32, 0., 0., mass_ratio);
+        rules.ignite(&mut parent, 0.);
+        let core = 0.52 * parent.position_mass[3];
+        let limit = if mass_ratio < 4. {
+            0.4 * core * (core * rules.reference_radius * 1.72e-5).sqrt()
+        } else {
+            let horizon = rules.reference_radius * 4.24e-6 * (core / rules.reference_mass);
+            core * (0.5 * core * horizon).sqrt()
+        };
+        parent.spin[2] = if i % 2 == 0 { 0.1 * limit } else { 2. * limit };
+        input[i] = parent;
+    }
+    let (out, _) = step(&device, &queue, &input, rules, 0);
+    let [slow_neutron, fast_neutron, slow_hole, fast_hole, ..] = out.as_slice() else { unreachable!() };
+    assert_eq!([slow_neutron.kind, fast_neutron.kind, slow_hole.kind, fast_hole.kind],
+        [NEUTRON, NEUTRON, BLACK_HOLE, BLACK_HOLE]);
+    let mut sources = out[..4].to_vec();
+    for body in &out[..4] {
+        let mut tracer = star(rules, body.position_mass[0] + 0.15, 0., -0.125, 0.01);
+        tracer.activity = -2.;
+        sources.push(tracer);
+    }
+    let off = kick(&device, &queue, &sources, StellarRules { magnetic_strength: 0., ..rules });
+    let on = kick(&device, &queue, &sources, rules);
+    let change = |i: usize| difference(on[i][1], off[i][1]);
+    for (slow, fast) in [(4, 5), (6, 7)] {
+        assert!(change(slow) > 0. && change(fast) > 2. * change(slow), "deflection {} vs {}", change(fast), change(slow));
+    }
+}
+
+#[test]
 fn active_hole_collimates_outgoing_plasma_near_its_pole() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(0.002);

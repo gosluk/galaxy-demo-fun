@@ -65,6 +65,7 @@ pub(super) struct StellarRules {
     pub jet_profile: JetProfile,
     pub gas_settling: bool,
     pub stellar_merger_first: bool,
+    pub black_hole_bursts: bool,
 }
 
 impl StellarRules {
@@ -82,6 +83,7 @@ impl StellarRules {
             jet_profile: JetProfile::Standard,
             gas_settling: false,
             stellar_merger_first: false,
+            black_hole_bursts: false,
         }
     }
 
@@ -138,6 +140,7 @@ struct Params {
     magnetic_strength: f32,
     gas_settling: u32,
     stellar_merger_first: u32,
+    black_hole_bursts: u32,
 }
 
 struct GasPasses {
@@ -200,6 +203,7 @@ impl Collisions {
                 magnetic_strength: rules.magnetic_strength,
                 gas_settling: u32::from(rules.gas_settling),
                 stellar_merger_first: u32::from(rules.stellar_merger_first),
+                black_hole_bursts: u32::from(rules.black_hole_bursts),
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });

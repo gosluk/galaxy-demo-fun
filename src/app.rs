@@ -289,7 +289,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             launch::print_scenarios();
             return Ok(());
         }
-        Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength, antipode, thermal_settling } => {
+        Launch::Run { scenario, options, star_retention, star_lifetime, magnetic_strength, antipode,
+            thermal_settling, black_hole_bursts } => {
             let overrides = launch::Overrides { star_retention, star_lifetime, magnetic_strength, thermal_settling };
             let (scenario, values, overrides, antipode) = match scenario {
                 Some(scenario) => (scenario, scenario.launch_values(&options)?, overrides, antipode),
@@ -312,6 +313,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
             if let Some(scale) = overrides.magnetic_strength {
                 scene.set_magnetic_strength(scale);
+            }
+            if closed.is_none() && black_hole_bursts {
+                scene.enable_black_hole_bursts();
             }
             (scene, scenario.camera_distance, closed)
         }

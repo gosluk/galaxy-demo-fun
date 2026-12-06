@@ -150,6 +150,10 @@ impl InitialScene {
         self.stellar_rules.jet_profile = JetProfile::Galactic;
     }
 
+    pub(crate) fn enable_black_hole_bursts(&mut self) {
+        self.stellar_rules.black_hole_bursts = true;
+    }
+
     pub(crate) fn enable_gas_settling(&mut self) {
         self.stellar_rules.gas_settling = true;
     }

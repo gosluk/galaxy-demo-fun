@@ -34,7 +34,7 @@ fn collapse_sends_excess_angular_momentum_into_ejecta() {
     let rules = StellarRules::new(2.7e-8);
     let mut parent = star(rules, 0.04, -0.05, 0.12, 2.);
     rules.ignite(&mut parent, 0.);
-    parent.spin[2] = 0.10 * parent.position_mass[3] * parent.velocity_radius[3];
+    parent.spin[2] = 0.25 * 0.4 * parent.position_mass[3] * (parent.position_mass[3] * parent.base_radius).sqrt();
     for parcels in [2, 3, 17, 2048] {
         let mut input = vec![parent];
         input.resize(1 + parcels, Body::zeroed());
@@ -46,6 +46,10 @@ fn collapse_sends_excess_angular_momentum_into_ejecta() {
         let limit = 0.4 * mass * (mass * core.base_radius).sqrt();
         assert!(core.spin[2] > 0. && core.spin[2] <= 1.00001 * limit);
         assert!(core.spin[2] < 0.01 * parent.spin[2]);
+        assert!(core.activity > 0.999 && core.activity <= 1.0);
+        let parent_rate = parent.spin[2] / (parent.position_mass[3] * parent.base_radius.powi(2));
+        let core_rate = core.spin[2] / (mass * core.base_radius.powi(2));
+        assert!(core_rate > 100_000. * parent_rate);
         if parcels > 3 {
             let center = [0.04 + 0.12 / 30., -0.05 + 0.003 / 30.];
             let orbital: f32 = out[1..].iter().map(|b| {
@@ -86,7 +90,11 @@ fn massive_supernova_leaves_a_spinning_black_hole_on_the_parent_trajectory() {
     let spin_limit = core * (0.5 * core * hole.base_radius).sqrt();
     assert_eq!(hole.spin[..2], [0., 0.]);
     assert!((hole.spin[2] / spin_limit - 1.).abs() < 1e-6);
-    assert!(hole.activity > 0.99 && hole.activity <= 1.0);
+    assert!(hole.activity > 1.99 && hole.activity <= 2.0);
+    let parent_rate = parent.spin[2] / (mass * parent.base_radius.powi(2));
+    // In model units this proxy scales as the Kerr horizon's angular speed.
+    let hole_rate = hole.spin[2] / (core * hole.base_radius.powi(2));
+    assert!(hole_rate > 100_000. * parent_rate);
     assert!(out[1..].iter().all(|parcel| {
         parcel.kind == HYDROGEN_CLOUD && parcel.activity == 1.0
             && (parcel.position_mass[3] * 2048. / mass - 0.48).abs() < 1e-6

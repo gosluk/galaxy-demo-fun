@@ -8,6 +8,7 @@ fn hole_burst_radius() -> f32 {
 }
 
 fn crossed_burst_radius(previous: f32, current: f32) -> bool {
+    if p.black_hole_bursts == 0u { return false; }
     let radius = hole_burst_radius();
     return min(previous, current) <= radius && max(previous, current) >= radius;
 }

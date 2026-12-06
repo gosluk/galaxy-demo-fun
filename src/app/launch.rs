@@ -21,6 +21,7 @@ pub(super) enum Launch {
         star_lifetime: Option<f32>,
         magnetic_strength: Option<f32>,
         thermal_settling: bool,
+        black_hole_bursts: bool,
     },
 }
 
@@ -42,6 +43,7 @@ impl Launch {
         let mut scenario = None;
         let mut closed = false;
         let mut thermal_settling = false;
+        let mut black_hole_bursts = false;
         let mut antipode = None;
         let mut options = Vec::new();
         let mut star_retention = None;
@@ -76,6 +78,11 @@ impl Launch {
                     return Err("--thermal-settling can only be specified once".into());
                 }
                 thermal_settling = true;
+            } else if arg == "--black-hole-bursts" {
+                if black_hole_bursts {
+                    return Err("--black-hole-bursts can only be specified once".into());
+                }
+                black_hole_bursts = true;
             } else if arg == "--antipode-distance" {
                 if antipode.is_some() {
                     return Err("--antipode-distance can only be specified once".into());
@@ -114,6 +121,9 @@ impl Launch {
         if !closed && thermal_settling {
             return Err("--thermal-settling requires --closed-universe".into());
         }
+        if closed && black_hole_bursts {
+            return Err("--black-hole-bursts is a Cartesian option".into());
+        }
         let antipode = closed.then(|| antipode.unwrap_or_else(|| match star_retention {
             Some(StarRetention::Radius(radius)) if valid_antipode(f64::from(radius)) => f64::from(radius),
             _ => DEFAULT_ANTIPODE,
@@ -126,6 +136,7 @@ impl Launch {
             star_lifetime,
             magnetic_strength,
             thermal_settling,
+            black_hole_bursts,
         })
     }
 }
@@ -153,7 +164,7 @@ fn parse_star_lifetime(value: &str) -> Result<f32, String> {
 
 pub(super) fn print_help() {
     println!("Usage: galaxy [--scenario <name>] [--retention-radius <units|off>] [--star-lifetime <seconds>]");
-    println!("              [--magnetic-strength <0..8>] [scenario options]");
+    println!("              [--magnetic-strength <0..8>] [--black-hole-bursts] [scenario options]");
     println!("              [--closed-universe [--antipode-distance <units>] [--thermal-settling]]");
     println!("       galaxy --list-scenarios");
     println!("       galaxy --help");
@@ -163,6 +174,7 @@ pub(super) fn print_help() {
     println!("--thermal-settling lets repeatedly colliding gas and debris cool and merge in the closed GPU engine.");
     println!("--star-lifetime sets how many simulated seconds a fresh reference-mass star lives (default {DEFAULT_STAR_LIFETIME}).");
     println!("--magnetic-strength scales magnetic deflection (default 1, use 0 to disable).");
+    println!("--black-hole-bursts enables the artificial horizon-size burst in Cartesian runs (off by default).");
     println!("\nScenario options:");
     for scenario in AVAILABLE {
         if !scenario.options.is_empty() {
@@ -236,6 +248,15 @@ mod tests {
         ] {
             assert!(matches!(parse(args), Ok(Launch::Run { thermal_settling, .. }) if thermal_settling == expected));
         }
+    }
+
+    #[test]
+    fn black_hole_bursts_are_an_explicit_cartesian_option() {
+        assert!(matches!(parse(&[]), Ok(Launch::Run { black_hole_bursts: false, .. })));
+        assert!(matches!(parse(&["--scenario", "base", "--black-hole-bursts"]),
+            Ok(Launch::Run { black_hole_bursts: true, options, .. }) if options.is_empty()));
+        assert!(parse(&["--black-hole-bursts", "--closed-universe"]).is_err());
+        assert!(parse(&["--black-hole-bursts", "--black-hole-bursts"]).is_err());
     }
 
     #[test]
