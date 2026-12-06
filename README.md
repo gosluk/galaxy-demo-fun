@@ -75,7 +75,7 @@ Press `P` to warp ahead by 100 physics steps or `Shift+P` for 1,000. The title b
 
 Below the multiplier, the display lists stars, neutron stars, black holes, particles, and collisions over the past wall-clock second in one column. The particles line counts hydrogen gas parcels and nonburning star particles, including jet and impact ejecta.
 
-Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Scroll or press an arrow key to return to manual movement, and press `F` to follow again.
+Press `F` to follow and frame the main mass automatically. The top-right display shows `FOLLOW` while the mode is active. Distant outliers are excluded from framing. Use the mouse wheel or keypad `5` and `0` to zoom while following. Hold `Shift` to zoom three times faster. Press `F` again or use an arrow key to return to manual movement.
 
 The three per-object overlays start off and can be toggled independently.
 

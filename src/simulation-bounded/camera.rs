@@ -77,13 +77,13 @@ impl Camera {
         self.pivot = None;
     }
 
-    pub fn update(&mut self, dt: f64, fast_dt: f64, following: bool, focus: Option<Vector>,
+    pub fn update(&mut self, dt: f64, fast_dt: f64, follow_scale: Option<f64>, focus: Option<Vector>,
         directions: Option<[f32; 2]>, movement: [f32; 3],
     ) {
         let [x, y, z] = movement.map(f64::from);
         let target = focus.unwrap_or(super::geometry::ORIGIN);
         if let Some([azimuth, elevation]) = directions {
-            let pivot = if following {
+            let pivot = if follow_scale.is_some() {
                 target
             } else {
                 *self.pivot.get_or_insert_with(|| {
@@ -94,19 +94,23 @@ impl Camera {
             let elevation = f64::from(elevation);
             let step = fast_dt * 0.85 / azimuth.hypot(elevation).max(1.0);
             self.orbit(pivot, azimuth * step, -elevation * step);
-            let current = separation(self.at, pivot).1 * self.radius;
-            let floor = 0.12_f64.min(0.25 * self.radius);
-            let mut shift = z.max(-(2.9 * self.radius - current).max(0.0)).min((current - floor).max(0.0));
-            if following {
-                shift = (current - self.distance) * (1.0 - (-6.0 * dt).exp());
+            if follow_scale.is_none() {
+                let current = separation(self.at, pivot).1 * self.radius;
+                let floor = 0.12_f64.min(0.25 * self.radius);
+                let shift = z.max(-(2.9 * self.radius - current).max(0.0)).min((current - floor).max(0.0));
+                self.translate(0.0, 0.0, shift);
             }
-            self.translate(0.0, 0.0, shift);
-        } else if following {
+        } else if follow_scale.is_some() {
             self.aim(target);
-            let current = separation(self.at, target).1 * self.radius;
-            self.translate(0.0, 0.0, (current - self.distance) * (1.0 - (-6.0 * dt).exp()));
         } else {
             self.translate(x, y, z);
+        }
+        if let Some(scale) = follow_scale {
+            let current = separation(self.at, target).1 * self.radius;
+            let floor = 0.12_f64.min(0.25 * self.radius).min(self.distance);
+            let limit = 0.95 * std::f64::consts::PI * self.radius;
+            let distance = (self.distance * scale).clamp(floor, limit);
+            self.translate(0.0, 0.0, (current - distance) * (1.0 - (-6.0 * dt).exp()));
         }
     }
 

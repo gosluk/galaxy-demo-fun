@@ -268,6 +268,7 @@ impl App {
             self.playback.prediction(),
             self.time_multiplier,
             self.camera.following(),
+            self.paused,
             time,
         ) {
             eprintln!("Rendering failed: {err}");

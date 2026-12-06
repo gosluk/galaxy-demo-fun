@@ -7,6 +7,7 @@ pub use follow::{Framing, MassReadback};
 const FOCAL_LENGTH: f32 = 580.0;
 const FAST_MOVEMENT: f32 = 3.0;
 const MANUAL_ORBIT_DISTANCE: f32 = 2.0;
+const MIN_ORBIT_DISTANCE: f32 = 0.12;
 
 pub struct View {
     pub position: [f32; 4],
@@ -49,6 +50,7 @@ pub struct Camera {
     curved: Option<crate::simulation_bounded::Camera>,
     axes: [[f32; 3]; 3],
     following: bool,
+    follow_log_distance_scale: f32,
     position: [f32; 3],
     keys: [bool; 6],
     orbit_keys: [bool; ORBIT_DIRECTIONS.len()],
@@ -65,6 +67,7 @@ impl Camera {
             curved: None,
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             following: false,
+            follow_log_distance_scale: 0.0,
             position: [0.0, 0.0, -distance],
             keys: [false; 6],
             orbit_keys: [false; ORBIT_DIRECTIONS.len()],
@@ -103,6 +106,7 @@ impl Camera {
 
     pub fn toggle_follow(&mut self) {
         self.following = !self.following;
+        self.follow_log_distance_scale = 0.0;
         self.reset_orbit();
     }
 
@@ -122,11 +126,18 @@ impl Camera {
             MouseScrollDelta::LineDelta(_, y) => y,
             MouseScrollDelta::PixelDelta(pos) => (pos.y / 80.0) as f32,
         };
-        if amount != 0.0 {
-            self.following = false;
+        let movement = amount * 0.24 * if fast { FAST_MOVEMENT } else { 1.0 };
+        if self.following {
+            self.zoom_follow(movement);
+        } else if movement != 0.0 {
             self.stop_orbit();
-            self.translate(0.0, 0.0, amount * 0.24 * if fast { FAST_MOVEMENT } else { 1.0 });
+            self.translate(0.0, 0.0, movement);
         }
+    }
+
+    fn zoom_follow(&mut self, movement: f32) {
+        // Use a fraction of the framing distance so zoom feels the same at any scale.
+        self.follow_log_distance_scale = (self.follow_log_distance_scale - 0.5 * movement).clamp(-3.0, 3.0);
     }
 
     fn turn(&mut self, horizontal: f32, vertical: f32) {
@@ -209,7 +220,6 @@ impl Camera {
         let movement = match key { KeyCode::Numpad5 => Some(4), KeyCode::Numpad0 => Some(5), _ => None };
         if let Some(index) = movement {
             self.keys[index] = pressed;
-            if pressed { self.following = false; }
         }
     }
 
@@ -247,7 +257,7 @@ impl Camera {
             if distance > 1e-5 {
                 self.aim(direction.map(|component| component / distance));
             }
-            distance.max(0.12)
+            distance.max(MIN_ORBIT_DISTANCE)
         });
         let [azimuth, elevation] = self.orbit_direction();
         let step = 0.85 * dt / azimuth.hypot(elevation).max(1.0);
@@ -255,7 +265,7 @@ impl Camera {
 
         let axes = self.axes;
         let radius = match framing.filter(|_| self.following) {
-            Some(frame) => radius + (frame.distance(axes, projection.clip_per_unit) - radius) * (1.0 - (-6.0 * dt).exp()),
+            Some(frame) => radius + (self.follow_distance(frame, projection) - radius) * (1.0 - (-6.0 * dt).exp()),
             None => radius,
         };
         self.orbit_radius = Some(radius);
@@ -280,13 +290,21 @@ impl Camera {
          (self.keys[4] as i32 - self.keys[5] as i32) as f32 * speed]
     }
 
+    fn follow_distance(&self, frame: &Framing, projection: Projection) -> f32 {
+        (frame.distance(self.axes, projection.clip_per_unit) * self.follow_log_distance_scale.exp()).max(MIN_ORBIT_DISTANCE)
+    }
+
     pub fn update(&mut self, dt: f32, framing: Option<&Framing>, projection: Projection, fast: bool, focus: Option<[f64; 4]>) {
         let movement_dt = dt * if fast { FAST_MOVEMENT } else { 1.0 };
+        let movement = self.movement(movement_dt);
+        if self.following {
+            self.zoom_follow(movement[2]);
+        }
         if self.curved.is_some() {
             let directions = self.orbiting().then(|| self.orbit_direction());
-            let movement = self.movement(movement_dt);
+            let follow_scale = self.following.then(|| f64::from(self.follow_log_distance_scale.exp()));
             self.curved.as_mut().unwrap().update(f64::from(dt), f64::from(movement_dt),
-                self.following, focus, directions, movement);
+                follow_scale, focus, directions, movement);
             return;
         }
         if let Some(frame) = framing.filter(|_| self.following) {
@@ -297,26 +315,27 @@ impl Camera {
         }
         if self.orbiting() {
             self.orbit(movement_dt, framing, projection);
-            self.advance_forward(movement_dt);
+            if !self.following {
+                self.advance_forward(movement[2]);
+            }
         } else if self.following {
             if let Some(frame) = framing {
-                self.ease_to(frame.position(self.axes, projection.clip_per_unit), dt);
+                let distance = self.follow_distance(frame, projection);
+                self.ease_to(std::array::from_fn(|i| frame.center[i] - self.axes[2][i] * distance), dt);
             }
         } else {
-            self.advance(movement_dt);
+            self.advance(movement);
         }
     }
 
-    fn advance(&mut self, dt: f32) {
-        let [right, down, _] = self.movement(dt);
+    fn advance(&mut self, [right, down, forward]: [f32; 3]) {
         self.translate(right, down, 0.0);
-        self.advance_forward(dt);
+        self.advance_forward(forward);
     }
 
-    fn advance_forward(&mut self, dt: f32) {
-        let forward = self.movement(dt)[2];
+    fn advance_forward(&mut self, forward: f32) {
         if let Some(radius) = self.orbit_radius {
-            let next = (radius - forward).max(0.12);
+            let next = (radius - forward).max(MIN_ORBIT_DISTANCE);
             self.translate(0.0, 0.0, radius - next);
             self.orbit_radius = Some(next);
         } else {
@@ -424,12 +443,73 @@ mod input_tests {
     #[test]
     fn numpad_forward_and_backward_move_camera() {
         let mut camera = Camera::new(5.0);
+        let projection = Projection::new([960.0, 640.0]);
         camera.set_numpad_key(KeyCode::Numpad5, true);
-        camera.advance(1.0);
+        camera.update(1.0, None, projection, false, None);
         assert!(camera.position[2] > -5.0);
         camera.set_numpad_key(KeyCode::Numpad5, false);
         camera.set_numpad_key(KeyCode::Numpad0, true);
-        camera.advance(1.0);
+        camera.update(1.0, None, projection, false, None);
         assert!((camera.position[2] + 5.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn wheel_and_keypad_zoom_keep_follow_and_orbit_active_in_both_modes() {
+        let projection = Projection::new([960.0, 640.0]);
+        let origin = [0.0, 0.0, 0.0, 1.0];
+        let radius = 5.0;
+        let mut sample: crate::simulation::MassSample = bytemuck::Zeroable::zeroed();
+        sample.position_mass = [0.0, 0.0, 0.0, 1.0];
+        let framing = Framing::from_mass(&[sample]).unwrap();
+
+        for mut camera in [Camera::new(3.0), Camera::new_closed(3.0, radius)] {
+            let distance = |camera: &Camera| {
+                let [x, y, z, w] = camera.view().position.map(f64::from);
+                let transverse = x.hypot(y).hypot(z);
+                if camera.curved.is_some() { radius * transverse.atan2(w) } else { transverse }
+            };
+            let settle = |camera: &mut Camera| {
+                for _ in 0..8 {
+                    camera.update(0.25, Some(&framing), projection, false, Some(origin));
+                }
+            };
+            camera.toggle_follow();
+            settle(&mut camera);
+            let initial_distance = distance(&camera);
+
+            camera.set_numpad_key(KeyCode::Numpad6, true);
+            camera.scroll(MouseScrollDelta::LineDelta(0.0, 1.0), false);
+            settle(&mut camera);
+            let zoomed_distance = distance(&camera);
+            assert!(zoomed_distance < initial_distance * 0.95);
+            assert!(camera.orbiting());
+            assert!(camera.tracking_mass());
+
+            camera.set_numpad_key(KeyCode::Numpad6, false);
+            settle(&mut camera);
+            assert!((distance(&camera) - zoomed_distance).abs() < 1e-4);
+
+            camera.scroll(MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -80.0)), false);
+            settle(&mut camera);
+            assert!((distance(&camera) - initial_distance).abs() < 1e-4);
+            camera.set_numpad_key(KeyCode::Numpad5, true);
+            camera.update(0.25, Some(&framing), projection, true, Some(origin));
+            camera.set_numpad_key(KeyCode::Numpad5, false);
+            settle(&mut camera);
+            assert!(distance(&camera) < initial_distance * 0.85);
+            camera.set_numpad_key(KeyCode::Numpad0, true);
+            settle(&mut camera);
+            camera.set_numpad_key(KeyCode::Numpad0, false);
+            settle(&mut camera);
+            assert!(distance(&camera) > initial_distance * 1.2);
+            assert!(camera.following());
+
+            camera.set_arrow_key(KeyCode::ArrowRight, true);
+            assert!(!camera.following());
+            camera.set_arrow_key(KeyCode::ArrowRight, false);
+            camera.toggle_follow();
+            settle(&mut camera);
+            assert!((distance(&camera) - initial_distance).abs() < 1e-4);
+        }
     }
 }

@@ -30,12 +30,12 @@ const TABS: &[(Tab, &str, Rect)] = &[
 ];
 const SHORTCUTS: &[(&str, &str)] = &[
     ("Left mouse drag", "Rotate camera"),
-    ("Mouse wheel", "Move camera in or out"),
+    ("Mouse wheel", "Move or zoom while following"),
     ("Arrow keys", "Pan camera"),
     ("W / A / S / D", "Orbit up / left / down / right"),
     ("Q / E / Z / C", "Orbit diagonally"),
     ("Numpad 7–9 / 4 / 2 / 6 / 1 / 3", "Orbit in the matching directions"),
-    ("Numpad 5 / 0", "Move forward / backward"),
+    ("Numpad 5 / 0", "Move forward / backward or zoom"),
     ("Shift + movement", "Move or orbit 3× faster"),
     ("F", "Toggle camera follow"),
     ("Space", "Pause or resume"),

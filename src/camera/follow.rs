@@ -105,11 +105,6 @@ impl Framing {
             horizontal.max(vertical).max(0.12) - dot(offset, forward)
         }).fold(0.85_f32, f32::max)
     }
-
-    pub fn position(&self, axes: [[f32; 3]; 3], clip_per_unit: [f32; 2]) -> [f32; 3] {
-        let distance = self.distance(axes, clip_per_unit);
-        std::array::from_fn(|i| self.center[i] - axes[2][i] * distance)
-    }
 }
 
 fn percentile(values: impl Iterator<Item = (f32, f32)>, fraction: f32) -> f32 {

@@ -268,7 +268,7 @@ impl Renderer {
 
     pub fn render(
         &mut self, window: &Window, camera: View,
-        prediction: f32, multiplier: f32, following: bool, time: f32,
+        prediction: f32, multiplier: f32, following: bool, paused: bool, time: f32,
     ) -> Result<(), wgpu::SurfaceError> {
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
@@ -323,7 +323,17 @@ impl Renderer {
             self.object_overlays.draw(&mut pass, body_count);
         }
         self.post.render(&mut encoder, &view);
+        let follow_to_map = match &mut self.scene {
+            Scene::Cartesian { simulation, follow } if following && paused => {
+                follow.copy_if_due(time, |target| simulation.copy_camera_mass(&mut encoder, target))
+                    .then_some(follow)
+            }
+            _ => None,
+        };
         self.queue.submit(Some(encoder.finish()));
+        if let Some(follow) = follow_to_map {
+            follow.map(time);
+        }
         window.pre_present_notify();
         output.present();
         Ok(())
