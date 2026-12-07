@@ -20,13 +20,12 @@ fn hidden() -> VertexOut {
     return VertexOut(vec4(2.0, 2.0, 0.0, 1.0), vec2(0.0), vec3(0.0), STAR, 0.0);
 }
 
-fn stellar_color(heat: f32) -> vec3<f32> {
-    let red = vec3(1.0, 0.022, 0.009);
-    let orange = vec3(1.0, 0.20, 0.025);
-    let gold = vec3(1.0, 0.60, 0.25);
-    let warm = mix(red, orange, smoothstep(0.04, 0.44, heat));
-    let hot = mix(warm, gold, smoothstep(0.36, 0.69, heat));
-    return mix(hot, vec3(1.0), smoothstep(0.74, 0.98, heat));
+fn particle_color(body: Body) -> vec3<f32> {
+    // The low half of the thermal word stores the square root of specific
+    // heat in reference binding units. Use it to show more detail at low heat.
+    let heat_root = unpack2x16float(body.burst_pending).x;
+    let warmth = smoothstep(0.0, 0.05, heat_root);
+    return mix(vec3(0.21, 0.008, 0.002), vec3(0.72, 0.63, 0.015), warmth);
 }
 
 @vertex
@@ -60,7 +59,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         let style = sky[instance - p.body_count];
         // Background stars represent directions at infinity.
         scene = sky_view(style.xyz);
-        color = vec3(0.38, 0.55, 1.0) * (0.42 * style.w);
+        color = vec3(0.42 * style.w);
         size = 1.5;
     } else {
         let display = display_body(instance);
@@ -70,7 +69,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         scene = body_view(display.at);
         world_radius = abs(body.velocity_radius.w);
         if body.kind == NEUTRON {
-            color = vec3(0.04, 0.30, 1.0);
+            color = select(vec3(0.04, 0.30, 1.0), vec3(0.006, 0.03, 0.38), body.activity >= 0.5);
             world_radius = body.base_radius;
             size = 1.4;
         } else if radius < 0.0 {
@@ -78,18 +77,16 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
             color = vec3(0.48, 0.10, 1.0);
             world_radius = body.base_radius;
             size = 5.5;
-        } else if body.kind == HYDROGEN_CLOUD {
+        } else if body.kind == HYDROGEN_CLOUD || is_star_particle(body) {
             kind = GAS;
-            color = vec3(0.21, 0.046, 0.032);
-            size = 0.85;
+            color = particle_color(body);
+            size = select(0.85, 1.35, is_star_particle(body) && body.appearance.w > 4.0);
         } else {
-            // The largest seeded stars approach white. Use the current radius
-            // so a merge or mass exchange also changes color.
-            let heat = clamp((radius - 0.57) / 0.91, 0.0, 1.0);
+            // Radius and seeded brightness vary the intensity of the white disc.
+            let size_fraction = clamp((radius - 0.57) / 0.91, 0.0, 1.0);
             let style = body.appearance;
-            let tint = mix(vec3(1.0), style.xyz, 0.48 * heat * (1.0 - heat));
-            let luminosity = mix(0.075, 1.25, heat * heat * sqrt(heat)) * (0.34 + 1.55 * style.w);
-            color = stellar_color(heat) * tint * luminosity;
+            let luminosity = mix(0.075, 1.25, size_fraction * size_fraction * sqrt(size_fraction)) * (0.34 + 1.55 * style.w);
+            color = vec3(luminosity);
             size = clamp(0.65 + 0.40 * sqrt(radius), 0.75, 2.8);
             if style.w > 4.0 { size = max(size, 1.35); }
         }

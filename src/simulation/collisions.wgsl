@@ -47,6 +47,7 @@ struct Impact {
     center: vec3<f32>,
     velocity: vec3<f32>,
     normal: vec3<f32>,
+    separation: vec3<f32>,
     relative: vec3<f32>,
     angular: vec3<f32>,
     orbital_angular: vec3<f32>,
@@ -63,7 +64,7 @@ struct Impact {
 struct ContactChoice {
     rank: atomic<u32>,
     partner: atomic<u32>,
-    collapse_rate: f32,
+    gas_environment: u32,
 }
 @group(0) @binding(5) var<storage, read_write> choices: array<ContactChoice>;
 // Direct impacts use the queue before burn_fuel reuses it for lifecycle events.
@@ -76,6 +77,8 @@ const INDEX_MASK = (1u << INDEX_BITS) - 1u;
 const NO_CONTACT = 0xffffffffu;
 const FLYBY_BIT = 0x80000000u;
 const CAPTURE_BIT = 0x40000000u;
+const THERMAL_CAPTURE_BIT = 0x20000000u;
+const SETTLING_RANGE = 1.25;
 const RANK_MAX = 511.0;
 const BASE_CELL = 0.008;
 const FLYBY_RANGE = 2.5;
@@ -130,6 +133,26 @@ fn accretion_time(a: Motion, b: Motion, delta: vec3<f32>, sweep: vec3<f32>, radi
     return contact_time(delta, sweep, reach);
 }
 
+fn pair_pressure(first: u32, second: u32) -> f32 {
+    // Both parts of this contact must be inside the pressurized neighborhood.
+    return min(environment(first).y, environment(second).y);
+}
+
+fn cooled_for_capture(a: Body, b: Body, speed2: f32, distance: f32, pressure: f32) -> bool {
+    let binding = 2.0 * (a.position_mass.w + b.position_mass.w) * inverse_softened_distance(distance);
+    let unconfined_heat = max(0.0, max(thermal_state(a).x, thermal_state(b).x) - pressure_heat_allowance(pressure));
+    return speed2 + 4.0 * unconfined_heat <= 0.8 * binding;
+}
+
+fn pressure_assists_capture(a: Body, b: Body, pressure: f32) -> bool {
+    return a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD && pressure >= PRESSURE_SUPPORT_SCALE;
+}
+
+fn thermal_capture_reach(a: Body, b: Body, radii: f32, pressure: f32) -> f32 {
+    let factor = mix(SETTLING_RANGE, 0.96 * FLYBY_RANGE, pressure_support(pressure));
+    return radii * select(SETTLING_RANGE, factor, pressure_assists_capture(a, b, pressure));
+}
+
 fn fast_surface_graze(total_mass: f32, radii: f32, speed_squared: f32, miss_squared: f32) -> bool {
     return p.stellar_merger_first != 0u &&
         speed_squared * radii > 2.0 * SHATTER_SPEED_RATIO * SHATTER_SPEED_RATIO * total_mass &&
@@ -160,6 +183,22 @@ fn interaction_rank(a: Motion, b: Motion, first: u32, second: u32) -> u32 {
 
     let capture = accretion_time(a, b, delta, sweep, radii);
     if capture <= 1.0 { return CAPTURE_BIT | u32(capture * RANK_MAX); }
+    let max_thermal_reach = select(SETTLING_RANGE, 0.96 * FLYBY_RANGE, p.gas_settling != 0u) * radii;
+    if dot(delta, sweep) <= 0.0 && contact_time(delta, sweep, max_thermal_reach) <= 1.0 {
+        let a_body = bodies[first];
+        let b_body = bodies[second];
+        if settling_material(a_body) && settling_material(b_body) {
+            let pressure = pair_pressure(first, second);
+            let reach = thermal_capture_reach(a_body, b_body, radii, pressure);
+            let settling = contact_time(delta, sweep, reach);
+            if settling <= 1.0 && a.start_mass.w + b.start_mass.w <= pressure_mass_limit(pressure) &&
+                (pressure_assists_capture(a_body, b_body, pressure) ||
+                    max(thermal_state(a_body).y, thermal_state(b_body).y) >= 1.5) &&
+                cooled_for_capture(a_body, b_body, dot(sweep, sweep) / (p.dt * p.dt), reach, pressure) {
+                return CAPTURE_BIT | THERMAL_CAPTURE_BIT | u32(settling * RANK_MAX);
+            }
+        }
+    }
 
     let closest = closest_approach(delta, sweep);
     if closest < 0.0 || closest >= 1.0 { return NO_CONTACT; }
@@ -198,7 +237,7 @@ fn contact_normal(delta: vec3<f32>, relative: vec3<f32>) -> vec3<f32> {
     return vec3(1.0, 0.0, 0.0);
 }
 
-fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, mats: array<Material, 3>, impact: Impact) {
+fn split_three(first: u32, second: u32, masses: vec3<f32>, mats: array<Material, 3>, impact: Impact) -> u32 {
     let style_a = bodies[first].appearance;
     let style_b = bodies[second].appearance;
     let mass = masses.x + masses.y + masses.z;
@@ -219,24 +258,41 @@ fn split_three(first: u32, second: u32, third: u32, masses: vec3<f32>, mats: arr
     let b = spacing * (offsets[1] - offset_center);
     let c = spacing * (offsets[2] - offset_center);
     let inertia = masses.x * dot(a, a) + masses.y * dot(b, b) + masses.z * dot(c, c);
-    let omega = rotational_velocity(array<vec3<f32>, 3>(a, b, c), masses, impact.angular, 0.40 * impact.orbital_energy_twice);
+    let moments = vec3(moment_of_inertia(masses.x, radii.x),
+        moment_of_inertia(masses.y, radii.y), moment_of_inertia(masses.z, radii.z));
+    let scale = mass * spacing * spacing;
+    var tensor = FragmentInertia(vec3((moments.x + moments.y + moments.z) / scale), vec3(0.0));
+    tensor = add_lever(tensor, sqrt(masses.x / mass) * a / spacing);
+    tensor = add_lever(tensor, sqrt(masses.y / mass) * b / spacing);
+    tensor = add_lever(tensor, sqrt(masses.z / mass) * c / spacing);
+    let omega = fragment_rotation(tensor, scale, impact.angular);
+    let binding = masses.x * masses.y * inverse_softened_distance(length(a - b)) +
+        masses.x * masses.z * inverse_softened_distance(length(a - c)) +
+        masses.y * masses.z * inverse_softened_distance(length(b - c));
+    let old_binding = impact.masses.x * impact.masses.y * inverse_softened_distance(length(impact.separation));
+    let radial = incoming_energy(impact) + (binding - old_binding) - 0.5 * dot(impact.angular, omega);
+    if !(radial > 0.0) || (any(impact.angular != vec3(0.0)) && all(omega == vec3(0.0))) {
+        return NO_CONTACT;
+    }
+    let third = take_vacant_slot();
+    if third == NO_CONTACT { return NO_CONTACT; }
+    let expansion = sqrt(2.0 * min(radial, 0.45 * impact.orbital_energy_twice) / inertia);
     let turn_a = cross(omega, a);
     let turn_b = cross(omega, b);
     let turn_c = cross(omega, c);
-    let rotation_energy = dot(masses, vec3(dot(turn_a, turn_a), dot(turn_b, turn_b), dot(turn_c, turn_c)));
-    let expansion = sqrt(max(0.0, 0.90 * impact.orbital_energy_twice - rotation_energy) / inertia);
-    let orbital = masses.x * cross(a, turn_a) + masses.y * cross(b, turn_b) + masses.z * cross(c, turn_c);
-    let spin = impact.angular - orbital;
-    let moments = vec3(moment_of_inertia(masses.x, radii.x),
-        moment_of_inertia(masses.y, radii.y), moment_of_inertia(masses.z, radii.z));
-    let weights = moments / (moments.x + moments.y + moments.z);
+    let dissipated = max(0.0, radial - 0.5 * inertia * expansion * expansion) / mass;
+    let heat = pack_thermal(vec2(mixed_heat(bodies[first], bodies[second]) + dissipated, 0.0));
     let va = impact.velocity + a * expansion + turn_a;
     let vb = impact.velocity + b * expansion + turn_b;
     let vc = impact.velocity + c * expansion + turn_c;
-    bodies[first] = remnant(impact.center + a + va * impact.remainder, va, masses.x, style_a, spin * weights.x, mats[0]);
-    bodies[second] = remnant(impact.center + b + vb * impact.remainder, vb, masses.y, style_b, spin * weights.y, mats[1]);
+    bodies[first] = remnant(impact.center + a + va * impact.remainder, va, masses.x, style_a, omega * moments.x, mats[0]);
+    bodies[second] = remnant(impact.center + b + vb * impact.remainder, vb, masses.y, style_b, omega * moments.y, mats[1]);
     bodies[third] = remnant(impact.center + c + vc * impact.remainder, vc, masses.z,
-        mix(style_a, style_b, 0.5), spin * weights.z, mats[2]);
+        mix(style_a, style_b, 0.5), omega * moments.z, mats[2]);
+    if settling_material(bodies[first]) { bodies[first].burst_pending = heat; }
+    if settling_material(bodies[second]) { bodies[second].burst_pending = heat; }
+    if settling_material(bodies[third]) { bodies[third].burst_pending = heat; }
+    return third;
 }
 
 // Each component is the mass sent to the other body.
@@ -251,7 +307,13 @@ fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, exchange:
     let normal_speed = dot(relative, normal);
     let tangent = relative - normal * normal_speed;
     let max_speed_squared = impact.orbital_energy_twice / reduced_mass;
-    let rebound = min(max(-normal_speed * 0.82, 0.08 * escape_speed), sqrt(max_speed_squared));
+    let body_a = bodies[first];
+    let body_b = bodies[second];
+    let heat_a = thermal_state(body_a);
+    let heat_b = thermal_state(body_b);
+    let settling = settling_material(body_a) && settling_material(body_b);
+    let restitution = select(0.82, mix(0.45, 0.15, min(max(heat_a.y, heat_b.y) / 3.0, 1.0)), settling);
+    let rebound = min(max(-normal_speed * restitution, select(0.08 * escape_speed, 0.0, settling)), sqrt(max_speed_squared));
     let slide = tangent - 0.10 * surface_slip(impact.spins, impact.radii, normal, relative);
     let slide_squared = dot(slide, slide);
     let slide_budget = max(0.0, max_speed_squared - rebound * rebound);
@@ -277,10 +339,28 @@ fn rebound(first: u32, second: u32, impact: Impact, escape_speed: f32, exchange:
     let spin_share = vec2(inertia_a, inertia_b) / (inertia_a + inertia_b);
     let spin_a = impact.spins.first + carried + correction * spin_share.x;
     let spin_b = impact.spins.second - carried + correction * spin_share.y;
+    let old_product = impact.masses.x * impact.masses.y;
+    let new_product = first_mass * second_mass;
+    let binding_cost = old_product * softened_inverse_difference(length(impact.separation), length(gap)) +
+        (old_product - new_product) * inverse_softened_distance(length(gap));
+    let spent = 0.5 * reduced_mass * dot(outgoing, outgoing) +
+        spin_energy(spin_a, inertia_a) + spin_energy(spin_b, inertia_b) + binding_cost;
+    let remaining = incoming_energy(impact) - spent;
+    if remaining < 0.0 {
+        reflect_at_contact(first, second, impact);
+        return;
+    }
     bodies[first] = remnant(impact.center - gap * fractions.y + va * impact.remainder, va,
         first_mass, bodies[first].appearance, spin_a, mat_a);
     bodies[second] = remnant(impact.center + gap * fractions.x + vb * impact.remainder, vb,
         second_mass, bodies[second].appearance, spin_b, mat_b);
+    let heat = remaining / (first_mass + second_mass);
+    if settling_material(bodies[first]) {
+        bodies[first].burst_pending = pack_thermal(vec2(mix(heat_a.x, heat_b.x, exchange.y / first_mass) + heat, heat_a.y + 1.0));
+    }
+    if settling_material(bodies[second]) {
+        bodies[second].burst_pending = pack_thermal(vec2(mix(heat_b.x, heat_a.x, exchange.x / second_mass) + heat, heat_b.y + 1.0));
+    }
 }
 
 fn random_unit(seed: u32) -> f32 {
@@ -304,6 +384,23 @@ fn claim_product_slots(requested: u32) -> vec2<u32> {
     let first = atomicAdd(&counters.allocated, requested);
     let available = product_slots(atomicLoad(&counters.free_count));
     return vec2(first, min(requested, available - min(first, available)));
+}
+
+fn available_product_slots() -> u32 {
+    let available = product_slots(atomicLoad(&counters.free_count));
+    return available - min(available, atomicLoad(&counters.allocated));
+}
+
+fn claim_exact_product_slots(requested: u32) -> u32 {
+    let available = product_slots(atomicLoad(&counters.free_count));
+    var first = atomicLoad(&counters.allocated);
+    if requested == 0u { return 0u; }
+    while requested <= available - min(available, first) {
+        let result = atomicCompareExchangeWeak(&counters.allocated, first, first + requested);
+        if result.exchanged { return first; }
+        first = result.old_value;
+    }
+    return NO_CONTACT;
 }
 
 fn take_vacant_slot() -> u32 {
@@ -342,7 +439,7 @@ fn impact_at(first: u32, second: u32, a: Motion, b: Motion, time: f32) -> Impact
     let radii = abs(vec2(a.velocity_radius.w, b.velocity_radius.w));
     let normal = contact_normal(separation, relative);
     let spins = PairSpin(spin_a, spin_b, vec2(moment_of_inertia(masses.x, radii.x), moment_of_inertia(masses.y, radii.y)));
-    return Impact(center, velocity, normal, relative, angular, orbital_angular, spins, masses, radii,
+    return Impact(center, velocity, normal, separation, relative, angular, orbital_angular, spins, masses, radii,
         reduced_mass * dot(relative, relative), remainder);
 }
 
@@ -352,14 +449,11 @@ fn strip_stars(first: u32, second: u32, impact: Impact) -> u32 {
     if stripped < p.minimum_mass { return NO_CONTACT; }
     let mass = vec3(m - 0.5 * stripped, stripped);
     if any(mass > vec3(p.stellar_mass_limit)) { return NO_CONTACT; }
-    let third = take_vacant_slot();
-    if third == NO_CONTACT { return NO_CONTACT; }
     let a = material(bodies[first]);
     let b = material(bodies[second]);
     let fragment = Material(BURNING, 0.5 * (a.hydrogen + b.hydrogen), a.particle && b.particle,
         0.5 * (a.field_state + b.field_state));
-    split_three(first, second, third, mass, array(a, b, fragment), impact);
-    return third;
+    return split_three(first, second, mass, array(a, b, fragment), impact);
 }
 
 fn merged_material(a: Body, b: Body) -> Material {
@@ -386,8 +480,7 @@ fn merged_material(a: Body, b: Body) -> Material {
     let fraction_b = b.position_mass.w / total;
     let h = mix(a.hydrogen, b.hydrogen, fraction_b);
     let ionization = mix(plasma_ionization(a), plasma_ionization(b), fraction_b);
-    if a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD &&
-        (p.gas_settling != 0u || total < IGNITION_MASS_RATIO * p.reference_mass) {
+    if a.kind == HYDROGEN_CLOUD && b.kind == HYDROGEN_CLOUD {
         return Material(HYDROGEN_CLOUD, h, false, ionization);
     }
     let burning_a = a.kind == BURNING && a.activity > 0.0;
@@ -403,11 +496,28 @@ fn coalesce(first: u32, second: u32, impact: Impact) -> u32 {
     let style = mix(a.appearance, b.appearance, impact.masses.y / total);
     var survivor = remnant(impact.center + impact.velocity * impact.remainder,
         impact.velocity, total, style, impact.angular, merged_material(a, b));
+    if survivor.velocity_radius.w > 0.0 {
+        let radius = survivor.velocity_radius.w;
+        // The disappeared pair potential becomes unresolved binding of the
+        // merged body. The orbit and the original spins pay for the new spin.
+        let remaining = incoming_energy(impact) - spin_energy(survivor.spin, moment_of_inertia(total, radius));
+        let thermal = settling_material(survivor);
+        if remaining < 0.0 || (thermal && length(survivor.spin) > breakup_angular_momentum(total, radius)) {
+            reflect_at_contact(first, second, impact);
+            return NO_CONTACT;
+        }
+        if thermal {
+            survivor.burst_pending = pack_thermal(vec2(mixed_heat(a, b) + remaining / total,
+                max(thermal_state(a).y, thermal_state(b).y)));
+        }
+    }
     if p.black_hole_bursts != 0u && (a.kind == BLACK_HOLE || b.kind == BLACK_HOLE) {
         let previous = max(select(0., a.base_radius, a.kind == BLACK_HOLE),
             select(0., b.base_radius, b.kind == BLACK_HOLE));
         let crossed = crossed_burst_radius(previous, survivor.base_radius);
-        survivor.burst_pending = max(max(a.burst_pending, b.burst_pending), select(0u, BURST_JUST_ARMED, crossed));
+        let pending_a = select(0u, a.burst_pending, a.kind == BLACK_HOLE);
+        let pending_b = select(0u, b.burst_pending, b.kind == BLACK_HOLE);
+        survivor.burst_pending = max(max(pending_a, pending_b), select(0u, BURST_JUST_ARMED, crossed));
     }
     return merge(first, second, survivor);
 }
@@ -425,13 +535,9 @@ fn disrupt_star_and_neutron(first: u32, second: u32, impact: Impact, severity: f
     var donor = b;
     if donor_first { donor = a; }
     let stripped = 0.32 * donor.position_mass.w;
-    let third = take_vacant_slot();
-    if third == NO_CONTACT {
-        rebound(first, second, impact, escape_speed, vec2(0.0));
-        return NO_CONTACT;
-    }
     let mass = vec3(impact.masses - select(vec2(0., stripped), vec2(stripped, 0.), donor_first), stripped);
-    split_three(first, second, third, mass, array(material(a), material(b), material(donor)), impact);
+    let third = split_three(first, second, mass, array(material(a), material(b), material(donor)), impact);
+    if third == NO_CONTACT { rebound(first, second, impact, escape_speed, vec2(0.0)); }
     return third;
 }
 
@@ -469,17 +575,21 @@ fn resolve_stars_with_mergers(first: u32, second: u32, impact: Impact, escape_sp
 }
 
 fn resolve_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, bound: bool) -> u32 {
+    let pressure = pair_pressure(first, second);
+    let total = impact.masses.x + impact.masses.y;
+    if bound && pressure >= PRESSURE_SUPPORT_SCALE && total <= pressure_mass_limit(pressure) {
+        return coalesce(first, second, impact);
+    }
     if p.stellar_merger_first != 0u {
         return resolve_stars_with_mergers(first, second, impact, escape_speed, bound);
     }
     let speed_squared = dot(impact.relative, impact.relative);
     let directness = impact_directness(impact, speed_squared);
-    let total = impact.masses.x + impact.masses.y;
     let donor = min(impact.masses.x, impact.masses.y);
     // Keep small-particle accretion and gentle light encounters available for
     // stellar growth. Massive pairs break up even when they meet slowly.
     if donor >= 0.20 * p.reference_mass && (total >= 4.0 * p.reference_mass || (!bound && directness >= 0.65)) {
-        scatter_stars(first, second, impact, escape_speed);
+        scatter_stars(first, second, impact);
         return NO_CONTACT;
     }
     if bound && total <= p.stellar_mass_limit { return coalesce(first, second, impact); }
@@ -503,7 +613,8 @@ fn rebound_stars(first: u32, second: u32, impact: Impact, escape_speed: f32, dir
 fn resolve_gas_contact(first: u32, second: u32, impact: Impact, kind_a: u32, kind_b: u32) -> u32 {
     let total = impact.masses.x + impact.masses.y;
     let neutron = kind_a == NEUTRON || kind_b == NEUTRON;
-    if select(total <= p.stellar_mass_limit, total < neutron_mass_limit(), neutron) {
+    if (neutron && total < neutron_mass_limit()) ||
+        (!neutron && total <= pressure_mass_limit(pair_pressure(first, second))) {
         return coalesce(first, second, impact);
     }
     rebound(first, second, impact, sqrt(mutual_escape_squared(impact)), vec2(0.0));
@@ -514,6 +625,15 @@ fn resolve_pair(first: u32, second: u32, impact: Impact, captured: bool) -> u32 
     let kind_a = bodies[first].kind;
     let kind_b = bodies[second].kind;
     if kind_a == BLACK_HOLE || kind_b == BLACK_HOLE { return coalesce(first, second, impact); }
+    let a = bodies[first];
+    let b = bodies[second];
+    if !captured && settling_material(a) && settling_material(b) &&
+        max(thermal_state(a).y, thermal_state(b).y) >= 1.5 &&
+        !cooled_for_capture(a, b, dot(impact.relative, impact.relative), impact.radii.x + impact.radii.y,
+            pair_pressure(first, second)) {
+        rebound(first, second, impact, sqrt(mutual_escape_squared(impact)), vec2(0.0));
+        return NO_CONTACT;
+    }
     if kind_a == HYDROGEN_CLOUD || kind_b == HYDROGEN_CLOUD {
         return resolve_gas_contact(first, second, impact, kind_a, kind_b);
     }
@@ -528,7 +648,7 @@ fn resolve_pair(first: u32, second: u32, impact: Impact, captured: bool) -> u32 
         return disrupt_star_and_neutron(first, second, impact, speed_squared / escape_squared, sqrt(escape_squared));
     }
     let total = impact.masses.x + impact.masses.y;
-    if !captured && total > p.stellar_mass_limit && (p.stellar_merger_first == 0u ||
+    if !captured && total > pressure_mass_limit(pair_pressure(first, second)) && (p.stellar_merger_first == 0u ||
         (speed_squared >= SHATTER_SPEED_RATIO * SHATTER_SPEED_RATIO * escape_squared &&
             impact_directness(impact, speed_squared) >= SHATTER_DIRECTNESS &&
             min(impact.masses.x, impact.masses.y) >= 0.20 * total)) {
@@ -578,13 +698,28 @@ fn drift_body(index: u32, path: Motion, velocity: vec3<f32>, time: f32) {
     bodies[index].velocity_radius = vec4(velocity, path.velocity_radius.w);
 }
 
-fn resolve_accretion(first: u32, second: u32, a: Motion, b: Motion) {
+fn resolve_accretion(first: u32, second: u32, a: Motion, b: Motion, settling: bool) {
     let delta = b.start_mass.xyz - a.start_mass.xyz;
     let sweep = p.dt * (b.velocity_radius.xyz - a.velocity_radius.xyz);
     let radii = abs(a.velocity_radius.w) + abs(b.velocity_radius.w);
-    let time = accretion_time(a, b, delta, sweep, radii) * p.dt;
+    var time = accretion_time(a, b, delta, sweep, radii) * p.dt;
+    if settling {
+        let reach = thermal_capture_reach(bodies[first], bodies[second], radii, pair_pressure(first, second));
+        time = contact_time(delta, sweep, reach) * p.dt;
+    }
     let before = add_population(population(bodies[first]), population(bodies[second]));
     let impact = impact_at(first, second, a, b, time);
+    if settling {
+        coalesce(first, second, impact);
+        if bodies[second].position_mass.w == 0.0 {
+            count_result(first, second, NO_CONTACT, before);
+        } else {
+            // A failed extended capture leaves the original trajectories intact.
+            drift_body(first, a, a.velocity_radius.xyz, 0.0);
+            drift_body(second, b, b.velocity_radius.xyz, 0.0);
+        }
+        return;
+    }
     let third = resolve_pair(first, second, impact, true);
     count_result(first, second, third, before);
 }
@@ -633,7 +768,24 @@ fn resolve_flyby(first: u32, second: u32, a: Motion, b: Motion) {
     let inverse_effective_mass = inverse_masses.x + inverse_masses.y + dot(arms, arms / spins.inertia);
     let falloff = clamp((FLYBY_RANGE - distance / radii_sum) / (FLYBY_RANGE - 1.0), 0.0, 1.0);
     let coupling = FLYBY_STRENGTH * falloff * falloff / inverse_effective_mass;
-    var impulse = -coupling * surface_slip(spins, arms, normal, relative);
+    let proposed = -coupling * surface_slip(spins, arms, normal, relative);
+    // Clipping surface speed is useful for stability, but heat must use the
+    // actual rotational work. Keep only the dissipative part of the impulse.
+    let rolling = arms.x * spins.first / max(spins.inertia.x, 1e-30) +
+        arms.y * spins.second / max(spins.inertia.y, 1e-30);
+    let linear_work = dot(proposed, relative - cross(rolling, normal));
+    let quadratic_work = 0.5 * inverse_effective_mass * dot(proposed, proposed);
+    let fraction = clamp(-linear_work / max(2.0 * quadratic_work, 1e-30), 0.0, 1.0);
+    var impulse = fraction * proposed;
+    let heat = max(0.0, -fraction * (linear_work + fraction * quadratic_work)) / (masses.x + masses.y);
+    if heat > 0.0 {
+        if settling_material(bodies[first]) {
+            bodies[first].burst_pending = pack_thermal(thermal_state(bodies[first]) + vec2(heat, 0.0));
+        }
+        if settling_material(bodies[second]) {
+            bodies[second].burst_pending = pack_thermal(thermal_state(bodies[second]) + vec2(heat, 0.0));
+        }
+    }
     if p.magnetic_strength > 0.0 && bodies[first].kind == BURNING && bodies[second].kind == BURNING {
         let shape = dipole_gradient(stellar_moment(bodies[first]), stellar_moment(bodies[second]), normal);
         let radius_ratio = radii_sum / distance;
@@ -672,7 +824,7 @@ fn resolve_contacts(@builtin(global_invocation_id) invocation: vec3<u32>, @built
                 if (choice & FLYBY_BIT) != 0u {
                     resolve_flyby(index, other, path, paths[other]);
                 } else if (choice & CAPTURE_BIT) != 0u {
-                    resolve_accretion(index, other, path, paths[other]);
+                    resolve_accretion(index, other, path, paths[other], (choice & THERMAL_CAPTURE_BIT) != 0u);
                 } else {
                     let before = add_population(population(bodies[index]), population(bodies[other]));
                     let impact = impact_at(index, other, path, paths[other], candidate_time(path, paths[other]) * p.dt);

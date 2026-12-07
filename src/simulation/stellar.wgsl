@@ -6,6 +6,11 @@ const PARCELS_PER_BURST = 2048u;
 const MIN_EJECTA_PARCELS = 2u;
 const SUPERNOVA_CORE_FRACTION = 0.52;
 const IGNITION_MASS_RATIO = 0.08;
+const QUIET_FUSION_MASS_RATIO = 0.20;
+const CLOUD_QUIET_IGNITION_MASS_RATIO = 0.15;
+const CLOUD_FUSION_MASS_RATIO = 0.027;
+const PRESSURE_COLLAPSE_THRESHOLD = 12.0;
+const PRESSURE_COLLAPSE_MASS_FACTOR = 6.0;
 
 fn material(body: Body) -> Material {
     if body.kind == BURNING {
@@ -15,7 +20,7 @@ fn material(body: Body) -> Material {
 }
 
 fn neutron_mass_limit() -> f32 {
-    return 2.4 * p.reference_mass;
+    return select(2.4, 8.0, p.gas_settling != 0u) * p.reference_mass;
 }
 
 fn compact_product(mass: f32) -> Material {
@@ -29,10 +34,14 @@ fn physical_base(mass: f32, kind: u32) -> f32 {
         case NEUTRON: { return p.reference_radius * 1.72e-5; }
         case HYDROGEN_CLOUD: { return p.reference_radius * (2.8 * pow(m, 1.0 / 3.0)); }
         default: {
-            let size = min(m, p.stellar_mass_limit / p.reference_mass);
+            let size = stellar_size_mass(mass) / p.reference_mass;
             return p.reference_radius * pow(size, select(0.55, 0.8, size < 1.0));
         }
     }
+}
+
+fn stellar_size_mass(mass: f32) -> f32 {
+    return select(min(mass, p.stellar_mass_limit), mass, p.gas_settling != 0u);
 }
 
 fn expanded_radius(base: f32, hydrogen: f32) -> f32 {
@@ -56,9 +65,10 @@ fn product_radius(mass: f32, mat: Material) -> f32 {
 fn initial_activity(mass: f32, mat: Material) -> f32 {
     if mat.kind != BURNING { return mat.field_state; }
     if mat.particle { return -1.0 - mat.field_state; }
-    if mass <= 0.20 * p.reference_mass { return 0.0; }
+    let minimum = select(QUIET_FUSION_MASS_RATIO, CLOUD_FUSION_MASS_RATIO, p.gas_settling != 0u);
+    if mass <= minimum * p.reference_mass { return 0.0; }
     // Keep this curve in sync with StellarRules::fuel_rate.
-    let ratio = min(mass, p.stellar_mass_limit) / p.reference_mass;
+    let ratio = stellar_size_mass(mass) / p.reference_mass;
     let exponent = select(1.5, 2.4, ratio < 1.0);
     return FRESH_HYDROGEN * pow(ratio, exponent) / p.star_lifetime;
 }
@@ -97,21 +107,33 @@ fn burn_fuel(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_
         return;
     }
     if bodies[i].velocity_radius.w <= 0.0 { return; }
+    if settling_material(bodies[i]) && bodies[i].burst_pending != 0u {
+        let heat = thermal_state(bodies[i]);
+        let cooling_time = mix(0.6, 0.14, smoothstep(1.5, 4.0, heat.y));
+        bodies[i].burst_pending = pack_thermal(heat * exp(-p.dt / vec2(cooling_time, 1.8)));
+    }
     if bodies[i].kind == HYDROGEN_CLOUD {
         let gas = bodies[i];
-        var can_ignite = gas.position_mass.w >= IGNITION_MASS_RATIO * p.reference_mass;
+        let mass = gas.position_mass.w;
+        let local = environment(i);
+        var can_ignite = mass >= IGNITION_MASS_RATIO * p.reference_mass;
         if p.gas_settling != 0u {
-            let rate = choices[i].collapse_rate;
-            let chance = 1.0 - exp(-p.dt * rate);
+            let chance = 1.0 - exp(-p.dt * local.x);
             let seed = (i * 0x9e3779b9u) ^ (counters.step_index * 0x85ebca6bu);
-            can_ignite = gas.position_mass.w > 0.20 * p.reference_mass &&
+            let minimum = mix(CLOUD_QUIET_IGNITION_MASS_RATIO, CLOUD_FUSION_MASS_RATIO,
+                pressure_support(local.y)) * p.reference_mass;
+            can_ignite = mass > minimum &&
                 gas.activity < 0.25 && random_unit(seed) < chance;
         }
-        if can_ignite && gas.position_mass.w <= p.stellar_mass_limit {
-            let star = remnant(gas.position_mass.xyz, gas.velocity_radius.xyz, gas.position_mass.w,
+        let heat_limit = 0.20 * mass * inverse_softened_distance(gas.velocity_radius.w) +
+            pressure_heat_allowance(local.y);
+        if can_ignite && thermal_state(gas).x <= heat_limit && mass <= pressure_mass_limit(local.y) {
+            let star = remnant(gas.position_mass.xyz, gas.velocity_radius.xyz, mass,
                 gas.appearance, gas.spin.xyz, Material(BURNING, gas.hydrogen, false, 0.0));
-            bodies[i] = star;
-            change_population(population(gas), population(star));
+            if p.gas_settling == 0u || length(star.spin) <= breakup_angular_momentum(mass, star.velocity_radius.w) {
+                bodies[i] = star;
+                change_population(population(gas), population(star));
+            }
         } else if gas.activity > 0.0 {
             bodies[i].activity = max(0.0, gas.activity - p.dt / 9.0);
         }
@@ -124,14 +146,22 @@ fn burn_fuel(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_
     }
     if rate <= 0.0 { return; }
     var fuel = bodies[i].hydrogen;
-    if fuel > 0.0 {
-        // Longer lifetimes accumulate several steps so small fuel changes remain representable.
-        if p.burn_interval > 1u && counters.step_index % p.burn_interval != 0u { return; }
-        fuel = max(0.0, fuel - p.dt * f32(p.burn_interval) * rate);
+    let mass = bodies[i].position_mass.w;
+    let pressure_collapse = mass >= PRESSURE_COLLAPSE_MASS_FACTOR * p.stellar_mass_limit &&
+        SUPERNOVA_CORE_FRACTION * mass >= neutron_mass_limit() &&
+        environment(i).y >= PRESSURE_COLLAPSE_THRESHOLD;
+    if fuel > 0.0 && !pressure_collapse {
+        // Long lifetimes and small pressure-born stars need representable fuel decrements.
+        var interval = p.burn_interval;
+        if p.gas_settling != 0u && mass <= QUIET_FUSION_MASS_RATIO * p.reference_mass {
+            interval = max(interval, u32(ceil(2e-7 / (p.dt * rate))));
+        }
+        if interval > 1u && counters.step_index % interval != 0u { return; }
+        fuel = max(0.0, fuel - p.dt * f32(interval) * rate);
         bodies[i].hydrogen = fuel;
         bodies[i].velocity_radius.w = expanded_radius(bodies[i].base_radius, fuel);
     }
-    if fuel == 0.0 && atomicLoad(&counters.allocated) < atomicLoad(&counters.free_count) {
+    if (fuel == 0.0 || pressure_collapse) && atomicLoad(&counters.allocated) < atomicLoad(&counters.free_count) {
         slots[atomicAdd(&counters.exhausted, 1u)].queued = i;
     }
 }

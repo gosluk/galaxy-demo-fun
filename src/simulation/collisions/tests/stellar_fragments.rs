@@ -12,6 +12,43 @@ fn heavy_pair(rules: StellarRules, x: f32) -> [Body; 2] {
 }
 
 #[test]
+fn cartesian_breakups_budget_pair_gravity_and_spin() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let energy = |bodies: &[Body], rewind: bool| {
+        let live: Vec<_> = bodies.iter().filter(|body| body.position_mass[3] > 0.).collect();
+        let mut potential = 0.;
+        for (i, a) in live.iter().enumerate() {
+            for b in &live[i + 1..] {
+                let distance_squared: f64 = (0..3).map(|axis| {
+                    let delta = f64::from(a.position_mass[axis]) - f64::from(b.position_mass[axis]);
+                    let sweep = (f64::from(a.velocity_radius[axis]) - f64::from(b.velocity_radius[axis])) / 30.;
+                    (delta - if rewind { sweep } else { 0. }).powi(2)
+                }).sum();
+                let softening = f64::from(crate::simulation::SOFTENING);
+                potential -= f64::from(a.position_mass[3]) * f64::from(b.position_mass[3]) /
+                    (distance_squared + softening.powi(2)).sqrt();
+            }
+        }
+        kinetic_energy(bodies, true) + potential
+    };
+    for (mass_ratio, expected_fragments) in [(10., 12), (12., 2048)] {
+        for (speed, expected) in [(0., 2), (0.001, expected_fragments), (0.12, expected_fragments)] {
+            let mut input = vec![Body::zeroed(); 2048];
+            input[0] = star(rules, -0.0004, 0., speed, mass_ratio);
+            input[1] = star(rules, 0.0004, 0., -speed, mass_ratio);
+            for parent in &mut input[..2] { parent.velocity_radius[1] = 0.; }
+            // Initial overlap makes the impact time zero.
+            let (out, _) = step(&device, &queue, &input, rules, 1);
+            assert_conserved(&input, &out, expected, rules.reference_mass);
+            let before = energy(&input, false);
+            let launch = energy(&out, true);
+            assert!(launch <= before + before.abs() * 2e-5 + 1e-18, "{mass_ratio}, {speed}: {before} -> {launch}");
+        }
+    }
+}
+
+#[test]
 fn simultaneous_stellar_breakups_share_a_partly_full_pool() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);
@@ -92,10 +129,14 @@ fn direct_stellar_hits_over_the_limit_launch_2048_particles_along_the_impact() {
     pair[0].position_mass[3] = 13. * rules.reference_mass;
     rules.ignite(&mut pair[0], 0.48);
     // Make the center-to-center normal oblique to the relative velocity.
-    pair[0].position_mass[1] = -0.00025;
-    pair[1].position_mass[1] = 0.00025;
+    pair[0].position_mass[1] = -0.00008;
+    pair[1].position_mass[1] = 0.00008;
     pair[0].velocity_radius[0] = 0.04;
     pair[1].velocity_radius[0] = -0.04;
+    // Keep the spin modest so the launch velocities trace the two cones.
+    for star in &mut pair {
+        star.spin.iter_mut().for_each(|component| *component *= 0.02);
+    }
     input[..2].copy_from_slice(&pair);
     let (burst, lights) = step(&device, &queue, &input, rules, 1);
     assert_conserved(&input, &burst, 2048, rules.reference_mass);
@@ -130,6 +171,7 @@ fn over_limit_bursts_use_available_slots_and_leave_near_captures_alone() {
     assert_conserved(&input, &capture, 2, rules.reference_mass);
 
     input[1].position_mass[0] *= 0.4;
+    input[1].velocity_radius[0] = -0.02;
     let (burst, _) = step(&device, &queue, &input, rules, 1);
     assert_conserved(&input, &burst, 5, rules.reference_mass);
     assert!(burst.iter().all(|b| b.kind == BURNING && b.position_mass[3] < rules.stellar_mass_limit));
@@ -161,6 +203,9 @@ fn base_stars_merge_or_shed_debris_until_a_severe_over_limit_impact() {
 
     pair[0].position_mass[3] = 13. * rules.reference_mass;
     rules.ignite(&mut pair[0], 0.48);
+    // A bound encounter can still carry enough energy to shed this envelope.
+    pair[0].velocity_radius[0] = 0.01;
+    pair[1].velocity_radius[0] = -0.01;
     let mut input = pair.to_vec();
     input.resize(2048, Body::zeroed());
     let (shed, _) = step(&device, &queue, &input, rules, 1);

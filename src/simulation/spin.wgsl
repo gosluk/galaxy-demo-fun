@@ -38,18 +38,3 @@ fn surface_slip(spin: PairSpin, arms: vec2<f32>, normal: vec3<f32>, relative: ve
         + surface_motion(spin.second, arms.y, spin.inertia.y, speed_limit);
     return relative - normal * dot(relative, normal) - cross(rolling, normal);
 }
-
-fn rotational_velocity(
-    offsets: array<vec3<f32>, 3>, masses: vec3<f32>, angular: vec3<f32>, orbital_budget_twice: f32,
-) -> vec3<f32> {
-    let magnitude = length(angular);
-    if magnitude == 0.0 || orbital_budget_twice <= 0.0 { return vec3(0.0); }
-    let axis = angular / magnitude;
-    let a = cross(axis, offsets[0]);
-    let b = cross(axis, offsets[1]);
-    let c = cross(axis, offsets[2]);
-    let inertia = dot(masses, vec3(dot(a, a), dot(b, b), dot(c, c)));
-    if inertia <= 0.0 { return vec3(0.0); }
-    let rate = min(0.4 * magnitude / inertia, sqrt(orbital_budget_twice / inertia));
-    return axis * rate;
-}

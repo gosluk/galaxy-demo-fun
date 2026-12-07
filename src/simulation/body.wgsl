@@ -4,7 +4,7 @@ struct Body {
     velocity_radius: vec4<f32>,
     appearance: vec4<f32>,
     spin: vec3<f32>,
-    burst_pending: u32, // Zero, BURST_JUST_ARMED, or BURST_READY.
+    burst_pending: u32, // Black-hole burst state, or packed specific heat and contact history for gas and debris.
     kind: u32,
     hydrogen: f32,
     base_radius: f32,

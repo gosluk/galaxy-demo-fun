@@ -6,7 +6,7 @@ struct StellarBurst {
     axis: vec3<f32>,
     tangent: vec3<f32>,
     side: vec3<f32>,
-    angular: vec3<f32>,
+    omega: vec3<f32>,
     style: vec4<f32>,
     mat: Material,
     shell: f32,
@@ -17,7 +17,7 @@ struct StellarBurst {
     second: u32,
     first_free: u32,
     count: u32,
-    seed: u32,
+    heat: u32,
 }
 
 fn prepare_stellar_burst(first: u32) -> StellarBurst {
@@ -28,8 +28,8 @@ fn prepare_stellar_burst(first: u32) -> StellarBurst {
     let parent_a = bodies[first];
     let parent_b = bodies[second];
     let total = impact.masses.x + impact.masses.y;
-    let claim = claim_product_slots(STELLAR_IMPACT_FRAGMENTS - 2u);
-    let count = claim.y + 2u;
+    let extra = min(STELLAR_IMPACT_FRAGMENTS - 2u, available_product_slots());
+    let count = extra + 2u;
     let mass = total / f32(count);
     var mat = merged_material(parent_a, parent_b);
     // Fine debris keeps its fuel until absorbed by a burning star. If the
@@ -37,8 +37,6 @@ fn prepare_stellar_burst(first: u32) -> StellarBurst {
     mat.particle = mat.particle || mass <= 0.20 * p.reference_mass;
     let radius = product_radius(mass, mat);
     let shell = max(2.0 * (impact.radii.x + impact.radii.y), 6.0 * radius * sqrt(f32(count)));
-    let escape = sqrt(2.0 * total / length(vec2(shell, p.gravity_softening)));
-    let speed = max(max(0.025, 1.5 * escape), sqrt(0.80 * impact.orbital_energy_twice / total));
     let relative_squared = dot(impact.relative, impact.relative);
     let axis = select(impact.normal, impact.relative * inverseSqrt(max(relative_squared, 1e-20)),
         relative_squared > 1e-20);
@@ -48,12 +46,44 @@ fn prepare_stellar_burst(first: u32) -> StellarBurst {
     let phase = 6.2831853 * random_unit(seed);
     let tangent = basis * cos(phase) + cross(axis, basis) * sin(phase);
     let style = mix(parent_a.appearance, parent_b.appearance, impact.masses.y / total);
-    // Contact resolution already counted the encounter and the two parent slots.
-    let before = add_population(population(parent_a), population(parent_b));
-    let after = Population(vec4(count, 0u, 0u, 0u), select(0u, count, mat.particle));
-    change_population(before, after);
-    return StellarBurst(impact.center, impact.velocity, axis, tangent, cross(axis, tangent),
-        impact.angular, style, mat, shell, speed, mass, impact.remainder, first, second, claim.x, count, seed);
+    var burst = StellarBurst(impact.center, impact.velocity, axis, tangent, cross(axis, tangent),
+        vec3(0.0), style, mat, shell, 0.0, mass, impact.remainder, first, second, 0u, count,
+        pack_thermal(vec2(mixed_heat(parent_a, parent_b), 0.0)));
+    let paired = count - select(0u, 3u, count % 2u == 1u);
+    let diameter = select(2.0, 3.6, count != paired) * shell;
+    let budget = incoming_energy(impact) - separation_cost(impact, diameter);
+    if budget > 0.0 {
+        let inertia = moment_of_inertia(mass, radius);
+        var moment = FragmentInertia(vec3(0.0), vec3(0.0));
+        var mean_square = 0.0;
+        for (var i = 0u; i < count; i++) {
+            let ray = stellar_impact_ray(i, paired, burst);
+            moment = add_lever(moment, ray);
+            mean_square += dot(ray, ray);
+        }
+        let scale = mass * shell * shell;
+        moment.diagonal += vec3(f32(count) * inertia / scale);
+        burst.omega = fragment_rotation(moment, scale, impact.angular);
+        let radial = budget - 0.5 * dot(impact.angular, burst.omega);
+        let spin_valid = all(impact.angular == vec3(0.0)) || any(burst.omega != vec3(0.0));
+        if radial > 0.0 && spin_valid {
+            burst.first_free = claim_exact_product_slots(extra);
+            if burst.first_free != NO_CONTACT {
+                burst.speed = sqrt(2.0 * radial / (mass * mean_square));
+                // Contact resolution already counted the encounter and the parent slots.
+                let before = add_population(population(parent_a), population(parent_b));
+                let after = Population(vec4(count, 0u, 0u, 0u), select(0u, count, mat.particle));
+                change_population(before, after);
+                return burst;
+            }
+            // A competing impact used some slots. Recompute for the smaller spray.
+            burst.count = NO_CONTACT;
+            return burst;
+        }
+    }
+    reflect_at_contact(first, second, impact);
+    burst.count = 0u;
+    return burst;
 }
 
 fn stellar_impact_ray(i: u32, paired: u32, burst: StellarBurst) -> vec3<f32> {
@@ -83,28 +113,27 @@ fn scatter_stellar_impacts(@builtin(workgroup_id) group: vec3<u32>,
     if lane == 0u { impact_count = atomicLoad(&counters.stellar_impacts); }
     let events = workgroupUniformLoad(&impact_count);
     for (var e = group.x; e < events; e += groups.x) {
-        if lane == 0u { stellar_burst = prepare_stellar_burst(slots[e].queued); }
+        if lane == 0u {
+            let first = slots[e].queued;
+            stellar_burst = prepare_stellar_burst(first);
+            while stellar_burst.count == NO_CONTACT {
+                stellar_burst = prepare_stellar_burst(first);
+            }
+        }
         let burst = workgroupUniformLoad(&stellar_burst);
         let paired = burst.count - select(0u, 3u, burst.count % 2u == 1u);
-        let shared_spin = burst.angular / f32(burst.count);
-        let inertia = burst.mass * burst.shell * burst.shell;
-        let omega = limited_vector(shared_spin / inertia, 0.08 * burst.speed / burst.shell);
-        let spin_spread = 0.3 * breakup_angular_momentum(burst.mass, product_radius(burst.mass, burst.mat));
+        let inertia = moment_of_inertia(burst.mass, product_radius(burst.mass, burst.mat));
+        let spin = inertia * burst.omega;
         for (var i = lane; i < burst.count; i += 128u) {
             let ray = stellar_impact_ray(i, paired, burst);
             let offset = burst.shell * ray;
-            let turn = cross(omega, offset);
-            let velocity = burst.velocity + burst.speed * ray + turn;
-            var spin = shared_spin - burst.mass * cross(offset, turn);
-            if i < paired {
-                let spin_axis = sphere_direction(burst.seed ^ ((i / 2u) * 0xd1b54a35u));
-                spin += spin_spread * select(spin_axis, -spin_axis, i % 2u == 1u);
-            }
+            let velocity = burst.velocity + burst.speed * ray + cross(burst.omega, offset);
             var slot = burst.first;
             if i == 1u { slot = burst.second; }
             if i >= 2u { slot = slots[burst.first_free + i - 2u].vacant; }
             bodies[slot] = remnant(burst.center + offset + velocity * burst.remainder,
                 velocity, burst.mass, burst.style, spin, burst.mat);
+            if burst.mat.particle { bodies[slot].burst_pending = burst.heat; }
         }
     }
 }

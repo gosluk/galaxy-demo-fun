@@ -11,12 +11,31 @@ fn shed_stellar_debris(first: u32, second: u32, impact: Impact, survivor_mass: f
     let gap = impact.normal * distance;
     let reduced_mass = survivor_mass * fractions.y;
     // Launch beyond the immediate capture region with enough speed to escape the remnant.
-    let radial_speed = max(1.25 * sqrt(2.0 * total / distance), 0.60 * length(impact.relative));
+    let old_binding = impact.masses.x * impact.masses.y * inverse_softened_distance(length(impact.separation));
+    let new_binding = survivor_mass * debris_mass * inverse_softened_distance(distance);
+    let budget = incoming_energy(impact) + (new_binding - old_binding);
+    if !(budget > 0.0) {
+        reflect_at_contact(first, second, impact);
+        return;
+    }
     let spin = limited_vector(impact.angular, breakup_angular_momentum(survivor_mass, survivor_radius));
     let excess = impact.angular - spin;
     let tangent = cross(excess, impact.normal) / (reduced_mass * distance);
-    let outgoing = impact.normal * radial_speed + limited_vector(tangent, 0.5 * radial_speed);
-    let debris_spin = excess - reduced_mass * cross(gap, outgoing);
+    let survivor_inertia = moment_of_inertia(survivor_mass, survivor_radius);
+    let debris_inertia = moment_of_inertia(debris_mass, debris_radius);
+    let tangent_share = (reduced_mass * distance * distance) /
+        (debris_inertia + reduced_mass * distance * distance);
+    let slide = tangent * tangent_share;
+    let debris_spin = excess - reduced_mass * cross(gap, slide);
+    let spent = 0.5 * reduced_mass * dot(slide, slide) +
+        spin_energy(spin, survivor_inertia) + spin_energy(debris_spin, debris_inertia);
+    if !(budget > spent) {
+        reflect_at_contact(first, second, impact);
+        return;
+    }
+    let radial_speed = sqrt(2.0 * (budget - spent) / reduced_mass);
+    let outgoing = impact.normal * radial_speed + slide;
+    let heat = pack_thermal(vec2(mixed_heat(bodies[first], bodies[second]), 0.0));
     let survivor_velocity = impact.velocity - outgoing * fractions.y;
     let debris_velocity = impact.velocity + outgoing * fractions.x;
     let style = mix(bodies[first].appearance, bodies[second].appearance, impact.masses.y / total);
@@ -24,6 +43,7 @@ fn shed_stellar_debris(first: u32, second: u32, impact: Impact, survivor_mass: f
         survivor_velocity, survivor_mass, style, spin, mat);
     bodies[second] = remnant(impact.center + gap * fractions.x + debris_velocity * impact.remainder,
         debris_velocity, debris_mass, style, debris_spin, debris);
+    bodies[second].burst_pending = heat;
 }
 
 fn fragment_ray(i: u32, count: u32, axis: vec3<f32>, tangent: vec3<f32>, side: vec3<f32>, seed: u32) -> vec3<f32> {
@@ -37,14 +57,18 @@ fn fragment_ray(i: u32, count: u32, axis: vec3<f32>, tangent: vec3<f32>, side: v
     return jitter * (z * axis + radial * (cos(angle) * tangent + sin(angle) * side));
 }
 
-fn scatter_stars(first: u32, second: u32, impact: Impact, surface_escape: f32) {
+fn scatter_stars(first: u32, second: u32, impact: Impact) {
+    while !try_scatter_stars(first, second, impact) {}
+}
+
+fn try_scatter_stars(first: u32, second: u32, impact: Impact) -> bool {
     let a = bodies[first];
     let b = bodies[second];
     let total = impact.masses.x + impact.masses.y;
     let desired = clamp(u32(ceil(total / p.reference_mass)), 4u, MAX_STELLAR_FRAGMENTS);
     let affordable = clamp(u32(total / p.minimum_mass), 2u, desired);
-    let claim = claim_product_slots(affordable - 2u);
-    let count = 2u + claim.y;
+    let extra = min(affordable - 2u, available_product_slots());
+    let count = 2u + extra;
     let mass = total / f32(count);
     let mat = merged_material(a, b);
     let radius = product_radius(mass, mat);
@@ -71,40 +95,49 @@ fn scatter_stars(first: u32, second: u32, impact: Impact, surface_escape: f32) {
     }
     centroid /= f32(count);
     mean_spin_axis /= f32(count);
-    let spin_axis = impact.angular / max(length(impact.angular), 1e-20);
+    let inertia = moment_of_inertia(mass, radius);
+    var moment = FragmentInertia(vec3(0.0), vec3(0.0));
     var spread_squared = 0.0;
-    var inertia_about_spin = 0.0;
+    var reach = 0.0;
+    var spin_spread_squared = 0.0;
     for (var i = 0u; i < count; i++) {
         offsets[i] -= centroid;
+        spin_axes[i] -= mean_spin_axis;
+        moment = add_lever(moment, offsets[i] / shell);
         spread_squared += dot(offsets[i], offsets[i]);
-        let lever = cross(spin_axis, offsets[i]);
-        inertia_about_spin += mass * dot(lever, lever);
+        reach = max(reach, length(offsets[i]));
+        spin_spread_squared += dot(spin_axes[i], spin_axes[i]);
     }
-    // Model energy released during breakup as a minimum outward kick. Even a
-    // nearly stationary pair separates instead of immediately meeting again.
-    let speed = max(max(0.025, surface_escape), sqrt(0.80 * impact.orbital_energy_twice / total));
-    let expansion = speed * sqrt(f32(count) / spread_squared);
-    let rotation = min(0.22 * expansion, 0.30 * length(impact.angular) / max(inertia_about_spin, 1e-30));
-    let omega = spin_axis * rotation;
-    var orbital = vec3(0.);
-    for (var i = 0u; i < count; i++) {
-        orbital += mass * cross(offsets[i], cross(omega, offsets[i]));
+    moment.diagonal += vec3(f32(count) * inertia / (mass * shell * shell));
+    let omega = fragment_rotation(moment, mass * shell * shell, impact.angular);
+    let budget = incoming_energy(impact) - separation_cost(impact, 2.0 * reach);
+    let radial_energy = budget - 0.5 * dot(impact.angular, omega);
+    if !(radial_energy > 0.0) || (any(impact.angular != vec3(0.0)) && all(omega == vec3(0.0))) {
+        reflect_at_contact(first, second, impact);
+        return true;
     }
-    let shared_spin = (impact.angular - orbital) / f32(count);
-    let spin_spread = max(1.4 * length(shared_spin), 0.30 * breakup_angular_momentum(mass, radius));
+    let first_free = claim_exact_product_slots(extra);
+    if first_free == NO_CONTACT { return false; }
+    // Zero-sum spin variation spends at most five percent of the radial budget.
+    let variation = min(0.05 * radial_energy, spin_energy(vec3(0.30 * breakup_angular_momentum(mass, radius), 0.0, 0.0), inertia) * spin_spread_squared);
+    let spin_spread = sqrt((2.0 * variation) * inertia / max(spin_spread_squared, 1e-20));
+    let expansion = sqrt(2.0 * (radial_energy - variation) / (mass * spread_squared));
+    let heat = pack_thermal(vec2(mixed_heat(a, b), 0.0));
     let style = mix(a.appearance, b.appearance, impact.masses.y / total);
     for (var i = 0u; i < count; i++) {
         var slot = first;
         if i == 1u { slot = second; }
-        if i >= 2u { slot = slots[claim.x + i - 2u].vacant; }
+        if i >= 2u { slot = slots[first_free + i - 2u].vacant; }
         let offset = offsets[i];
         let velocity = impact.velocity + expansion * offset + cross(omega, offset);
-        let spin = shared_spin + spin_spread * (spin_axes[i] - mean_spin_axis);
+        let spin = inertia * omega + spin_spread * spin_axes[i];
         bodies[slot] = remnant(impact.center + offset + velocity * impact.remainder, velocity, mass, style, spin, mat);
+        if settling_material(bodies[slot]) { bodies[slot].burst_pending = heat; }
     }
     // The caller counts the two reused slots and one resolved encounter.
-    if claim.y > 0u {
-        atomicAdd(&counters.stars, claim.y);
-        if mat.particle { atomicAdd(&counters.star_particles, claim.y); }
+    if extra > 0u {
+        atomicAdd(&counters.stars, extra);
+        if mat.particle { atomicAdd(&counters.star_particles, extra); }
     }
+    return true;
 }

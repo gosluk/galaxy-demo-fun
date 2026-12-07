@@ -46,7 +46,7 @@ pub struct Body {
     pub velocity_radius: [f32; 4],
     pub appearance: [f32; 4],
     pub spin: [f32; 3], // Intrinsic angular momentum in world coordinates.
-    pub burst_pending: u32,
+    pub burst_pending: u32, // Burst state for holes, packed heat and contact history for gas and debris.
     pub kind: u32,
     pub hydrogen: f32, // Mass fraction. In ordinary matter helium is its complement.
     pub base_radius: f32, // Fresh stellar radius or physical compact radius.

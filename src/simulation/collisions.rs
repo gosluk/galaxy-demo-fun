@@ -89,7 +89,7 @@ impl StellarRules {
 
     pub(super) fn ignite(self, star: &mut Body, hydrogen: f32) {
         let ratio = star.position_mass[3] / self.reference_mass;
-        let size_ratio = ratio.min(self.stellar_mass_limit / self.reference_mass);
+        let size_ratio = if self.gas_settling { ratio } else { ratio.min(self.stellar_mass_limit / self.reference_mass) };
         star.base_radius = self.reference_radius * size_ratio.powf(if size_ratio < 1.0 { 0.8 } else { 0.55 });
         star.kind = BURNING;
         star.hydrogen = hydrogen;
@@ -100,10 +100,12 @@ impl StellarRules {
 
     pub(super) fn fuel_rate(self, mass: f32) -> f32 {
         // Keep this curve in sync with stellar.wgsl.
-        if mass <= 0.20 * self.reference_mass {
+        let minimum = if self.gas_settling { 0.027 } else { 0.20 };
+        if mass <= minimum * self.reference_mass {
             return 0.0;
         }
-        let ratio = mass.min(self.stellar_mass_limit) / self.reference_mass;
+        let burning_mass = if self.gas_settling { mass } else { mass.min(self.stellar_mass_limit) };
+        let ratio = burning_mass / self.reference_mass;
         let exponent = if ratio < 1.0 { 2.4 } else { 1.5 };
         INITIAL_HYDROGEN * ratio.powf(exponent) / self.star_lifetime
     }
@@ -223,7 +225,7 @@ impl Collisions {
             wgpu::BufferUsages::COPY_DST,
         );
         let entries = storage("Collision grid entries", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
-        let choices = storage("Contact choice and gas collapse rate", u64::from(capacity) * 12, wgpu::BufferUsages::empty());
+        let choices = storage("Contact choice and gas environment", u64::from(capacity) * 12, wgpu::BufferUsages::empty());
         let vacant = storage("Vacant and exhausted body slot lists", u64::from(capacity) * 8, wgpu::BufferUsages::empty());
         let lights = storage("Transient lights and supernova shockwaves", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
         let buffers = [&params, bodies, motion, &buckets, &entries, &choices, &vacant, &counters, &lights];
@@ -248,7 +250,7 @@ impl Collisions {
         let module = body_shader(
             device, "Stellar collisions and jets", &[
                 &index_bits, super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("collisions.wgsl"),
-                include_str!("stellar_fragments.wgsl"), include_str!("stellar_impact_burst.wgsl"),
+                include_str!("contact_energy.wgsl"), include_str!("stellar_fragments.wgsl"), include_str!("stellar_impact_burst.wgsl"),
                 include_str!("collision_grid.wgsl"), include_str!("gas_settling.wgsl"), include_str!("jets.wgsl"),
                 include_str!("stellar.wgsl"), include_str!("black_hole_burst.wgsl"),
             ],

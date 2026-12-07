@@ -351,7 +351,9 @@ fn gentle_light_mergers_still_form_stars_but_massive_contacts_break_up() {
     assert_eq!(out[0].position_mass[3], 2. * rules.reference_mass);
 
     for mass in [3., 11., 20.] {
-        let pair = make_pair(mass);
+        let mut pair = make_pair(mass);
+        pair[0].velocity_radius[0] = 0.04;
+        pair[1].velocity_radius[0] = -0.04;
         let (out, _) = step(&device, &queue, &pair, rules, 1);
         assert_conserved(&pair, &out, 2, rules.reference_mass);
         assert!(out.iter().all(|b| b.kind == BURNING && b.position_mass[3] <= rules.stellar_mass_limit));
@@ -406,7 +408,11 @@ fn close_stellar_flybys_can_capture_or_strip_while_distant_passes_do_neither() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);
     for (speed, gap, survivors, collisions) in [(0.006, 2.2, 1, 1), (0.6, 2.2, 3, 1), (0.6, 3.0, 2, 0)] {
-        let a = star(rules, 0., 0., 0., 1.);
+        let mut a = star(rules, 0., 0., 0., 1.);
+        if survivors == 1 {
+            // Counter-rotation leaves enough energy to carry the merged spin.
+            a.spin[2] = -0.125 * a.position_mass[3] * gap * rules.reference_radius * speed;
+        }
         let b = star(rules, speed / 60., gap * rules.reference_radius, -speed, 1.);
         let input = [Body::zeroed(), a, b];
         let (out, _) = step(&device, &queue, &input, rules, collisions);
