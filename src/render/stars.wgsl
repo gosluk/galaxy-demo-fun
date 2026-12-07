@@ -48,7 +48,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
             let wave_lifetime = wave_life(light.w);
             let green = wave_kind(light.w) == PRESSURE_WAVE;
             let effect = select(SHOCKWAVE, GREEN_SHOCKWAVE, green);
-            return wave_vertex(vertex, light.xyz, shockwave_radius(wave_lifetime, green), wave_lifetime, effect);
+            return wave_vertex(vertex, light.xyz, wave_lifetime, effect);
         }
         scene = light.xyz;
         life = light.w;
@@ -113,8 +113,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     let projected = view.xy * p.clip_per_unit;
     let scale = select(max(0.70, p.sprite_scale), 1.0, background);
     let pixels_per_unit = (0.5 * p.viewport.y * p.clip_per_unit.y) / camera_z;
-    var pixel_radius = max(size * scale, world_radius * pixels_per_unit);
-    if kind == GREEN_IMPACT { pixel_radius = min(pixel_radius, LOCAL_EFFECT_RADIUS * pixels_per_unit); }
+    let pixel_radius = max(size * scale, world_radius * pixels_per_unit);
     let extent = 2.0 * pixel_radius / p.viewport;
     if any(abs(projected) > (vec2(1.0) + extent) * camera_z) {
         return hidden();
@@ -144,7 +143,7 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
         // carries the view-space center instead of a sprite tint.
         let green = in.kind == GREEN_SHOCKWAVE;
         let tint = select(vec3(0.28, 0.58, 1.0), vec3(0.07, 1.0, 0.22), green);
-        return vec4(tint * shockwave_opacity(in.uv, in.color, in.life, green), 1.0);
+        return vec4(tint * shockwave_opacity(in.uv, in.color, in.life), 1.0);
     }
     let radius_squared = dot(in.uv, in.uv);
     let edge = 1.0 - smoothstep(0.55, 1.0, radius_squared);

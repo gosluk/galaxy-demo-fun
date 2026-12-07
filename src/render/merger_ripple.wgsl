@@ -1,14 +1,9 @@
-fn ripple_radius(life: f32) -> f32 {
-    let age = 1.0 - life;
-    return LOCAL_EFFECT_RADIUS * (0.016 + age * (0.20 + 0.784 * age));
-}
-
 @vertex
 fn ripple_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> VertexOut {
     let light = light_view(index);
     if light.w >= 0.0 { return hidden(); }
     let life = wave_life(light.w);
-    return wave_vertex(vertex, light.xyz, ripple_radius(life), life, wave_kind(light.w));
+    return wave_vertex(vertex, light.xyz, life, wave_kind(light.w));
 }
 
 fn band(distance: f32, center: f32, aa: f32) -> f32 {
@@ -18,7 +13,7 @@ fn band(distance: f32, center: f32, aa: f32) -> f32 {
 @fragment
 fn ripple_fs(in: VertexOut) -> @location(0) vec4<f32> {
     let ray = normalize(vec3(in.uv, 1.0));
-    let radius = ripple_radius(in.life);
+    let radius = wave_radius(in.life);
     let miss = length(cross(in.color, ray)) / radius;
     // Screen-space derivatives point away from the projected source and
     // account for aspect ratio and perspective at the rim.
