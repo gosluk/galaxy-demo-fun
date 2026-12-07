@@ -228,6 +228,30 @@ fn neutron(rules: StellarRules, mass: f32) -> Body {
 }
 
 #[test]
+fn compact_mergers_emit_one_ripple_using_the_incoming_kinds() {
+    let Some((device, queue)) = gpu() else { return; };
+    let rules = StellarRules::new(2.7e-8);
+    let hole = black_hole(rules, 0.0, 0.0, 1.0);
+    let neutron = neutron(rules, 1.5);
+    for (first, mut second, expected) in [(hole, hole, -5.0), (neutron, neutron, -7.0),
+        (neutron, hole, -7.0), (hole, neutron, -7.0), (hole, star(rules, 0., 0., 0., 1.), 0.0)] {
+        second.position_mass[0] = 0.25 * first.velocity_radius[3].abs();
+        let mass = first.position_mass[3] + second.position_mass[3];
+        let center = second.position_mass[0] * second.position_mass[3] / mass;
+        let (out, lights) = step(&device, &queue, &[first, second], rules, 1);
+        assert_conserved(&[first, second], &out, 1, rules.reference_mass);
+        let waves: Vec<_> = lights.iter().filter(|light| light[3] < 0.0).collect();
+        if expected == 0.0 {
+            assert!(waves.is_empty());
+        } else {
+            assert_eq!(waves.len(), 1);
+            assert_eq!(waves[0][3], expected);
+            assert!((waves[0][0] - center).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
 fn fuel_changes_radius_and_bursts_share_space_without_losing_mass() {
     let Some((device, queue)) = gpu() else { return; };
     let rules = StellarRules::new(2.7e-8);

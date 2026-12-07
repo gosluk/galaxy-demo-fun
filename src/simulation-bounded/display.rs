@@ -1,6 +1,6 @@
 use super::{
     geometry::Vector,
-    gpu::{GpuBody, GpuSimulation, LIGHT_SLOTS, SPARK_SLOTS},
+    gpu::{GpuBody, GpuSimulation, LIGHT_SLOTS, MERGER_SLOTS, SPARK_SLOTS},
     physics::{focus, Particle, Universe, OPENING},
 };
 use crate::simulation::{CollisionStats, BLACK_HOLE, BURNING, HYDROGEN_CLOUD, NEUTRON};
@@ -117,8 +117,8 @@ impl Running {
         }
     }
 
-    pub fn lights(&self) -> Option<(&wgpu::Buffer, u32, u32, u32)> {
-        self.lights.as_ref().map(|(buffer, base)| (buffer.as_ref(), *base, LIGHT_SLOTS, SPARK_SLOTS))
+    pub fn lights(&self) -> Option<(&wgpu::Buffer, u32, u32, u32, u32)> {
+        self.lights.as_ref().map(|(buffer, base)| (buffer.as_ref(), *base, LIGHT_SLOTS, SPARK_SLOTS, MERGER_SLOTS))
     }
 
     pub fn focus(&self) -> Option<Vector> {

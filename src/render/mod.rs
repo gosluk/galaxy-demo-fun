@@ -19,6 +19,7 @@ use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
 
 const CAMERA_SHADER: &str = include_str!("camera.wgsl");
+const EFFECTS_SHADER: &str = include_str!("effects.wgsl");
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -62,6 +63,7 @@ pub struct Renderer {
     queue: Arc<wgpu::Queue>,
     config: wgpu::SurfaceConfiguration,
     star_pipeline: wgpu::RenderPipeline,
+    ripple_pipeline: wgpu::RenderPipeline,
     object_overlays: ObjectOverlays,
     magnetic_strength: f32,
     scene: Scene,
@@ -75,6 +77,7 @@ pub struct Renderer {
     telemetry: Telemetry,
     limit_caption: LimitCaption,
     light_count: u32,
+    merger_count: u32,
     light_base: u32,
 }
 
@@ -156,14 +159,14 @@ impl Renderer {
             contents: bytemuck::bytes_of(&[0.0_f32; 4]),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let (bodies, lights, light_base, light_count, probe_count, geometry): (_, _, _, _, _, &[&str]) = match &simulation {
+        let (bodies, lights, light_base, light_count, probe_count, merger_count, geometry): (_, _, _, _, _, _, &[&str]) = match &simulation {
             Scene::Cartesian { simulation: sim, .. } => {
-                let (lights, light_count, probe_count) = sim.transient_lights();
-                (&sim.bodies, lights, 0, light_count, probe_count, &[include_str!("cartesian_view.wgsl")])
+                let (lights, light_count, probe_count, merger_count) = sim.transient_lights();
+                (&sim.bodies, lights, 0, light_count, probe_count, merger_count, &[include_str!("cartesian_view.wgsl")])
             }
             Scene::Closed(sim) => {
-                let (lights, base, count, probes) = sim.lights().unwrap_or((&empty_lights, 0, 0, 0));
-                (sim.bodies.as_ref(), lights, base, count, probes, &[simulation_bounded::BODY_SHADER, simulation_bounded::VIEW_SHADER])
+                let (lights, base, count, probes, mergers) = sim.lights().unwrap_or((&empty_lights, 0, 0, 0, 0));
+                (sim.bodies.as_ref(), lights, base, count, probes, mergers, &[simulation_bounded::BODY_SHADER, simulation_bounded::VIEW_SHADER])
             }
         };
         let stars_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &stars_layout, entries: &[
@@ -173,7 +176,8 @@ impl Renderer {
             wgpu::BindGroupEntry { binding: 3, resource: lights.as_entire_binding() },
         ] });
         let hud = Hud::new(&device);
-        let mut modules = vec![CAMERA_SHADER, include_str!("stars.wgsl"), include_str!("shockwave.wgsl")];
+        let mut modules = vec![CAMERA_SHADER, EFFECTS_SHADER, include_str!("stars.wgsl"),
+            include_str!("shockwave.wgsl"), include_str!("merger_ripple.wgsl")];
         modules.extend_from_slice(geometry);
         let shader = body_shader(&device, "Stars", &modules);
         let additive = wgpu::BlendState {
@@ -185,15 +189,20 @@ impl Renderer {
             alpha: wgpu::BlendComponent::REPLACE,
         };
         let star_pipeline = pipeline(
-            &device, &shader, &stars_layout, HDR_FORMAT, Some(additive), "fs",
+            &device, &shader, &stars_layout, HDR_FORMAT, Some(additive), ("vs", "fs"),
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
+        let ripple_pipeline = pipeline(
+            &device, &shader, &stars_layout, HDR_FORMAT, Some(wgpu::BlendState { alpha: additive.color, ..additive }),
+            ("ripple_vs", "ripple_fs"),
             wgpu::PrimitiveTopology::TriangleStrip,
         );
         let object_overlays = ObjectOverlays::new(&device, &params, bodies, geometry);
         let post = PostProcess::new(&device, &config, &hud.view);
         Ok(Self {
-            surface, device, queue, config, star_pipeline, scene: simulation, sky_count, inverse_reference_radius,
+            surface, device, queue, config, star_pipeline, ripple_pipeline, scene: simulation, sky_count, inverse_reference_radius,
             probe_count, stars_group, post, params, hud, telemetry,
-            light_count, light_base, limit_caption: LimitCaption::default(),
+            light_count, merger_count, light_base, limit_caption: LimitCaption::default(),
             object_overlays, magnetic_strength: scene.magnetic_strength(),
         })
     }
@@ -319,8 +328,21 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("Stars"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: self.post.scene(), resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None });
             pass.set_pipeline(&self.star_pipeline);
             pass.set_bind_group(0, &self.stars_group, &[]);
-            pass.draw(0..4, 0..body_count + self.sky_count + self.light_count);
+            pass.draw(0..4, 0..body_count + self.sky_count + self.light_count - self.merger_count);
             self.object_overlays.draw(&mut pass, body_count);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Compact merger ripples"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: self.post.ripples(), resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.ripple_pipeline);
+            pass.set_bind_group(0, &self.stars_group, &[]);
+            pass.draw(0..4, self.light_count - self.merger_count..self.light_count);
         }
         self.post.render(&mut encoder, &view);
         let follow_to_map = match &mut self.scene {
@@ -342,7 +364,7 @@ impl Renderer {
 
 fn pipeline(
     device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout,
-    format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, fragment_entry: &str,
+    format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, (vertex_entry, fragment_entry): (&str, &str),
     topology: wgpu::PrimitiveTopology,
 ) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -351,7 +373,7 @@ fn pipeline(
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment_entry),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState { module: shader, entry_point: "vs", buffers: &[] },
+        vertex: wgpu::VertexState { module: shader, entry_point: vertex_entry, buffers: &[] },
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: fragment_entry,

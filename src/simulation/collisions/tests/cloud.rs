@@ -125,11 +125,22 @@ fn an_overmassive_star_with_fuel_collapses_only_under_high_pressure() {
     assert_eq!(lighter[0].kind, BURNING);
 
     isolated[0] = progenitor;
-    let (collapsed, _) = step(&device, &queue, &isolated, rules, 0);
+    let (collapsed, lights) = step(&device, &queue, &isolated, rules, 0);
     assert_conserved(&isolated, &collapsed, 7, rules.reference_mass);
     assert_eq!(collapsed[0].kind, BLACK_HOLE);
     assert!(collapsed[0].velocity_radius[3] < 0.0);
     assert_eq!(collapsed[1].kind, HYDROGEN_CLOUD);
+    assert_eq!(lights.iter().filter(|light| light[3] != 0.0).map(|light| light[3]).collect::<Vec<_>>(), [3.0, -3.0]);
+
+    // With no vacancies, defer the collapse and launch it after the crowd disperses.
+    let full = [progenitor, isolated[3], isolated[4], isolated[5], isolated[6]];
+    let (waiting, lights) = step(&device, &queue, &full, rules, 0);
+    assert_eq!(waiting[0].kind, BURNING);
+    assert_ne!(waiting[0].burst_pending, 0);
+    assert!(lights.iter().all(|light| light[3] == 0.0));
+    let (collapsed, lights) = step(&device, &queue, &[waiting[0], Body::zeroed(), Body::zeroed()], rules, 0);
+    assert_eq!(collapsed[0].kind, BLACK_HOLE);
+    assert_eq!(lights.iter().filter(|light| light[3] != 0.0).map(|light| light[3]).collect::<Vec<_>>(), [3.0, -3.0]);
 }
 
 #[test]
@@ -148,9 +159,10 @@ fn exhausted_cloud_stars_require_heavier_cores_to_form_black_holes() {
 
     input[0] = star(rules, 0., 0., 0., 16.0);
     input[0].hydrogen = 0.0;
-    let (output, _) = step(&device, &queue, &input, rules, 0);
+    let (output, lights) = step(&device, &queue, &input, rules, 0);
     assert_conserved(&input, &output, 3, rules.reference_mass);
     assert_eq!(output[0].kind, BLACK_HOLE);
+    assert_eq!(lights.iter().filter(|light| light[3] != 0.0).map(|light| light[3]).collect::<Vec<_>>(), [1.0, -1.0]);
 }
 
 #[test]

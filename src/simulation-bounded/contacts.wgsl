@@ -494,6 +494,11 @@ fn collide(a0: ClosedBody, b0: ClosedBody, encounter: Choice, seed: u32, crowded
     if !settling_capture && !(settling_rebound && has_history) && !flyby && merge_allowed(a, b, v2, escape, encounter.category != HIT) {
         let product = merge(a, b, center, velocity, sa + sb + orbital);
         if params.profiles.y == 0u || a.state.kind != STAR || b.state.kind != STAR || length(product.spin) <= spin_limit(product) {
+            let ka = a.state.kind;
+            let kb = b.state.kind;
+            if (ka == HOLE || ka == NEUTRON) && (kb == HOLE || kb == NEUTRON) {
+                merger_light(center, seed, ka == NEUTRON || kb == NEUTRON);
+            }
             b.material.x = 0.0;
             return Pair(drift(product, remainder), b);
         }

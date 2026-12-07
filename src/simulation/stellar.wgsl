@@ -11,6 +11,7 @@ const CLOUD_QUIET_IGNITION_MASS_RATIO = 0.15;
 const CLOUD_FUSION_MASS_RATIO = 0.027;
 const PRESSURE_COLLAPSE_THRESHOLD = 12.0;
 const PRESSURE_COLLAPSE_MASS_FACTOR = 6.0;
+const PRESSURE_COLLAPSE_PENDING = 1u;
 
 fn material(body: Body) -> Material {
     if body.kind == BURNING {
@@ -25,6 +26,10 @@ fn neutron_mass_limit() -> f32 {
 
 fn compact_product(mass: f32) -> Material {
     return Material(select(NEUTRON, BLACK_HOLE, mass >= neutron_mass_limit()), 0.0, false, 0.0);
+}
+
+fn pressure_collapse_pending(body: Body) -> bool {
+    return body.kind == BURNING && body.activity > 0.0 && body.burst_pending == PRESSURE_COLLAPSE_PENDING;
 }
 
 fn physical_base(mass: f32, kind: u32) -> f32 {
@@ -147,9 +152,12 @@ fn burn_fuel(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(num_
     if rate <= 0.0 { return; }
     var fuel = bodies[i].hydrogen;
     let mass = bodies[i].position_mass.w;
-    let pressure_collapse = mass >= PRESSURE_COLLAPSE_MASS_FACTOR * p.stellar_mass_limit &&
-        SUPERNOVA_CORE_FRACTION * mass >= neutron_mass_limit() &&
-        environment(i).y >= PRESSURE_COLLAPSE_THRESHOLD;
+    let pressure_collapse = fuel > 0.0 && SUPERNOVA_CORE_FRACTION * mass >= neutron_mass_limit() &&
+        (pressure_collapse_pending(bodies[i]) || (mass >= PRESSURE_COLLAPSE_MASS_FACTOR * p.stellar_mass_limit &&
+            environment(i).y >= PRESSURE_COLLAPSE_THRESHOLD));
+    if pressure_collapse || bodies[i].burst_pending != 0u {
+        bodies[i].burst_pending = select(0u, PRESSURE_COLLAPSE_PENDING, pressure_collapse);
+    }
     if fuel > 0.0 && !pressure_collapse {
         // Long lifetimes and small pressure-born stars need representable fuel decrements.
         var interval = p.burn_interval;
@@ -261,7 +269,7 @@ fn explode_stars(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroup
             if mat.kind == NEUTRON { atomicAdd(&counters.neutron_stars, 1u); }
             else { atomicAdd(&counters.black_holes, 1u); }
             atomicAdd(&counters.gas_clouds, count);
-            supernova_flash(center);
+            supernova_flash(center, mat.kind == BLACK_HOLE && pressure_collapse_pending(star));
         }
         for (var i = lane; i < count; i += 128u) {
             let ray = ejecta_ray(i, count, seed);

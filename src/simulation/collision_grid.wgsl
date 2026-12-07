@@ -51,6 +51,7 @@ fn begin_step() {
     atomicStore(&counters.allocated, 0u);
     atomicStore(&counters.flash_count, 0u);
     atomicStore(&counters.shockwaves_this_step, 0u);
+    atomicStore(&counters.merger_waves_this_step, 0u);
     atomicStore(&counters.colliders, 0u);
     atomicStore(&counters.exhausted, 0u);
     atomicStore(&counters.stellar_impacts, 0u);

@@ -46,7 +46,7 @@ pub struct Body {
     pub velocity_radius: [f32; 4],
     pub appearance: [f32; 4],
     pub spin: [f32; 3], // Intrinsic angular momentum in world coordinates.
-    pub burst_pending: u32, // Burst state for holes, packed heat and contact history for gas and debris.
+    pub burst_pending: u32, // Pending compact events, or packed heat and contact history for gas and debris.
     pub kind: u32,
     pub hydrogen: f32, // Mass fraction. In ordinary matter helium is its complement.
     pub base_radius: f32, // Fresh stellar radius or physical compact radius.
@@ -236,8 +236,8 @@ impl Simulation {
         Self { bodies, capacity, gravity, collisions }
     }
 
-    pub fn transient_lights(&self) -> (&wgpu::Buffer, u32, u32) {
-        (&self.collisions.lights, self.collisions.light_count, self.collisions.probe_count)
+    pub fn transient_lights(&self) -> (&wgpu::Buffer, u32, u32, u32) {
+        (&self.collisions.lights, self.collisions.light_count, self.collisions.probe_count, collisions::MERGER_SLOTS)
     }
 
     pub fn camera_mass_size(&self) -> u64 {

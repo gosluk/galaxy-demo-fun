@@ -88,10 +88,20 @@ fn light_view(index: u32) -> vec4<f32> {
     let stamp = lights[address];
     if stamp == 0u { return vec4(0.0); }
     let age = f32(p.step - stamp) / 30.0;
-    let shock = index >= p.probe_count + 16u * 32u;
-    let duration = select(select(0.22, 0.085, index < p.probe_count), 1.4, shock);
+    let first_wave = p.probe_count + 16u * 32u;
+    let wave = index >= first_wave;
+    let duration = select(select(0.22, 0.085, index < p.probe_count), WAVE_TIME, wave);
     let life = max(0.0, 1.0 - age / duration);
     if life == 0.0 { return vec4(0.0); }
     let at = bitcast<vec4<f32>>(vec4(lights[address + 1u], lights[address + 2u], lights[address + 3u], lights[address + 4u]));
-    return vec4(body_view(at), select(life, -life, shock));
+    var encoded_life = life;
+    if wave {
+        let first_merger = first_wave + CLOSED_SHOCK_SLOTS;
+        var kind = SUPERNOVA_WAVE;
+        if index >= first_merger {
+            kind = HOLE_MERGER_WAVE + (index - first_merger) / CLOSED_MERGER_CLASS_SLOTS;
+        }
+        encoded_life = wave_stamp(kind, life);
+    }
+    return vec4(body_view(at), encoded_life);
 }

@@ -16,9 +16,12 @@ const BLOCK: u32 = 128;
 const TILE: u32 = 128;
 const COMPACT_BLOCK: u32 = 256;
 pub(super) const SPARK_SLOTS: u32 = 24 * 12;
-pub(super) const LIGHT_SLOTS: u32 = SPARK_SLOTS + 16 * 32 + 4 * 128;
+// Matches two color rings in render/effects.wgsl.
+pub(super) const MERGER_SLOTS: u32 = 2 * 2 * 64;
+pub(super) const LIGHT_SLOTS: u32 = SPARK_SLOTS + 16 * 32 + 4 * 128 + MERGER_SLOTS;
 const COUNTER_BYTES: u64 = std::mem::size_of::<StepOutput>() as u64;
 const SHADER: &str = concat!(
+    include_str!("../render/effects.wgsl"), "\n",
     include_str!("body.wgsl"), "\n",
     include_str!("gravity.wgsl"), "\n",
     include_str!("state.wgsl"), "\n",
@@ -516,6 +519,18 @@ mod tests {
 
     fn matter(count: usize) -> Matter {
         Matter::new(1.0, 0.001, 0.001, 2880.0, 1.0, count)
+    }
+
+    fn light_records(gpu: &GpuSimulation, stamp: u32) -> Vec<(usize, [u32; 4])> {
+        let buffers = gpu.buffers.as_ref().unwrap();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let bytes = u64::from(5 * LIGHT_SLOTS) * 4;
+        encoder.copy_buffer_to_buffer(&buffers.scratch, u64::from(buffers.light_base) * 4, &buffers.staging, 0, bytes);
+        gpu.readback(encoder, buffers, bytes, |read| {
+            let words: &[u32] = bytemuck::cast_slice(read);
+            words.chunks_exact(5).enumerate().filter(|(_, record)| record[0] == stamp)
+                .map(|(index, record)| (index, record[1..].try_into().unwrap())).collect()
+        }).unwrap()
     }
 
     #[test]
@@ -1023,21 +1038,42 @@ mod tests {
         assert_eq!(gpu.stats.black_holes, 1);
         assert_eq!(gpu.stats.gas_clouds, 2048);
 
-        let buffers = gpu.buffers.as_ref().unwrap();
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let bytes = u64::from(5 * LIGHT_SLOTS) * 4;
-        encoder.copy_buffer_to_buffer(&buffers.scratch, u64::from(buffers.light_base) * 4, &buffers.staging, 0, bytes);
-        gpu.readback(encoder, buffers, bytes, |read| {
-            let words: &[u32] = bytemuck::cast_slice(read);
-            let lights: Vec<_> = words.chunks_exact(5).enumerate()
-                .filter(|(_, record)| record[0] != 0).collect();
-            assert_eq!(lights.len(), 2);
-            assert!((SPARK_SLOTS..SPARK_SLOTS + 16 * 32).contains(&(lights[0].0 as u32)));
-            assert!(lights[1].0 as u32 >= SPARK_SLOTS + 16 * 32);
-            for (_, light) in lights {
-                assert_eq!(light[0], 6);
-                assert_eq!(light[1..], ORIGIN.map(|x| (x as f32).to_bits()));
+        let lights = light_records(&gpu, 6);
+        let shock_start = SPARK_SLOTS + 16 * 32;
+        assert_eq!(lights.len(), 2);
+        assert!((SPARK_SLOTS..shock_start).contains(&(lights[0].0 as u32)));
+        assert!((shock_start..LIGHT_SLOTS - MERGER_SLOTS).contains(&(lights[1].0 as u32)));
+        for (_, at) in lights {
+            assert_eq!(at, ORIGIN.map(|x| (x as f32).to_bits()));
+        }
+    }
+
+    #[test]
+    fn gpu_compact_mergers_record_one_ripple_in_the_expected_color_ring() {
+        let Some(mut gpu) = pollster::block_on(GpuSimulation::new()).unwrap() else { return };
+        let merger_start = (LIGHT_SLOTS - MERGER_SLOTS) as usize;
+        let neutron_start = merger_start + MERGER_SLOTS as usize / 2;
+        let mut rules = matter(2);
+        rules.jet_rate = 0.0;
+        for (step, (ka, kb)) in [(BLACK_HOLE, BLACK_HOLE), (NEUTRON, NEUTRON), (BLACK_HOLE, NEUTRON),
+            (NEUTRON, BLACK_HOLE), (BLACK_HOLE, BURNING)].into_iter().enumerate() {
+            let radius = 2.0;
+            let pair = [(-0.001, ka), (0.001, kb)].map(|(x, kind)| {
+                let (at, velocity) = seed([x, 0.0, 0.0], [0.0; 3], radius);
+                body(Source { at, mass: 1.5 }, velocity, kind, 0.003)
+            });
+            let merged = gpu.step(&pair, radius, 0.55, &rules, step as u64).unwrap();
+            assert_eq!(merged.len(), 1);
+            let waves: Vec<_> = light_records(&gpu, step as u32 + 1).into_iter()
+                .filter(|(index, _)| *index >= merger_start).collect();
+            if kb == BURNING {
+                assert!(waves.is_empty());
+            } else {
+                assert_eq!(waves.len(), 1);
+                let (index, at) = waves[0];
+                assert_eq!(index >= neutron_start, ka == NEUTRON || kb == NEUTRON);
+                assert!(length(add(at.map(|x| f64::from(f32::from_bits(x))), scale(ORIGIN, -1.0))) < 1e-6);
             }
-        }).unwrap();
+        }
     }
 }

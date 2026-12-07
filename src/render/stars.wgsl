@@ -15,6 +15,8 @@ const IMPACT = 3u;
 const HOLE = 4u;
 const GAS = 5u;
 const SHOCKWAVE = 6u;
+const GREEN_SHOCKWAVE = 7u;
+const GREEN_IMPACT = 8u;
 
 fn hidden() -> VertexOut {
     return VertexOut(vec4(2.0, 2.0, 0.0, 1.0), vec2(0.0), vec3(0.0), STAR, 0.0);
@@ -42,7 +44,12 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
         let index = instance - first_light;
         let light = light_view(index);
         if light.w == 0.0 { return hidden(); }
-        if light.w < 0.0 { return shockwave_vertex(vertex, light); }
+        if light.w < 0.0 {
+            let wave_lifetime = wave_life(light.w);
+            let green = wave_kind(light.w) == PRESSURE_WAVE;
+            let effect = select(SHOCKWAVE, GREEN_SHOCKWAVE, green);
+            return wave_vertex(vertex, light.xyz, shockwave_radius(wave_lifetime, green), wave_lifetime, effect);
+        }
         scene = light.xyz;
         life = light.w;
         if index < p.probe_count {
@@ -50,8 +57,10 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
             color = vec3(1.0, 0.67, 0.31) * (0.65 * life);
             size = 2.2;
         } else {
-            kind = IMPACT;
-            color = vec3(1.0, 0.73, 0.025);
+            let green = life > GREEN_FLASH_OFFSET;
+            life -= select(0.0, GREEN_FLASH_OFFSET, green);
+            kind = select(IMPACT, GREEN_IMPACT, green);
+            color = select(vec3(1.0, 0.73, 0.025), vec3(0.06, 1.0, 0.16), green);
             size = mix(14.0, 9.0, life);
         }
     } else if background {
@@ -103,8 +112,10 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     let corner = 2.0 * vec2(f32(vertex & 1u), f32(vertex >> 1u)) - vec2(1.0);
     let projected = view.xy * p.clip_per_unit;
     let scale = select(max(0.70, p.sprite_scale), 1.0, background);
-    let projected_radius = world_radius * (0.5 * p.viewport.y * p.clip_per_unit.y) / camera_z;
-    let extent = 2.0 * max(size * scale, projected_radius) / p.viewport;
+    let pixels_per_unit = (0.5 * p.viewport.y * p.clip_per_unit.y) / camera_z;
+    var pixel_radius = max(size * scale, world_radius * pixels_per_unit);
+    if kind == GREEN_IMPACT { pixel_radius = min(pixel_radius, LOCAL_EFFECT_RADIUS * pixels_per_unit); }
+    let extent = 2.0 * pixel_radius / p.viewport;
     if any(abs(projected) > (vec2(1.0) + extent) * camera_z) {
         return hidden();
     }
@@ -112,7 +123,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
     return VertexOut(vec4(clip, 0.0, 1.0), corner, color, kind, life);
 }
 
-fn impact_light(uv: vec2<f32>, radius: f32, life: f32, yellow: vec3<f32>) -> vec3<f32> {
+fn impact_light(uv: vec2<f32>, radius: f32, life: f32, tint: vec3<f32>, core_tint: vec3<f32>) -> vec3<f32> {
     let radius_squared = radius * radius;
     let age = 1.0 - life;
     let onset = life * life;
@@ -123,23 +134,25 @@ fn impact_light(uv: vec2<f32>, radius: f32, life: f32, yellow: vec3<f32>) -> vec
     let side = dot(uv, vec2(0.60, -0.80));
     let wave = radius - mix(0.16, 0.79, age) * (1.0 + 0.08 * side);
     let ring = exp2(-250.0 * wave * wave) * (2.8 * age * life) * (0.85 + 0.35 * side);
-    return mix(yellow, vec3(1.0, 0.91, 0.38), 0.23) * core
-        + yellow * (halo + rays + ring);
+    return mix(tint, core_tint, 0.23) * core + tint * (halo + rays + ring);
 }
 
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
-    if in.kind == SHOCKWAVE {
+    if in.kind == SHOCKWAVE || in.kind == GREEN_SHOCKWAVE {
         // In this path uv is the view ray on the projection plane and color
         // carries the view-space center instead of a sprite tint.
-        return vec4(shockwave_radiance(in.uv, in.color, in.life), 1.0);
+        let green = in.kind == GREEN_SHOCKWAVE;
+        let tint = select(vec3(0.28, 0.58, 1.0), vec3(0.07, 1.0, 0.22), green);
+        return vec4(tint * shockwave_opacity(in.uv, in.color, in.life, green), 1.0);
     }
     let radius_squared = dot(in.uv, in.uv);
     let edge = 1.0 - smoothstep(0.55, 1.0, radius_squared);
     var radiance: vec3<f32>;
     switch in.kind {
-        case IMPACT: {
-            radiance = impact_light(in.uv, sqrt(radius_squared), in.life, in.color);
+        case IMPACT, GREEN_IMPACT: {
+            let core_tint = select(vec3(1.0, 0.91, 0.38), vec3(0.52, 1.0, 0.62), in.kind == GREEN_IMPACT);
+            radiance = impact_light(in.uv, sqrt(radius_squared), in.life, in.color, core_tint);
         }
         case HOLE: {
             let r = sqrt(radius_squared);

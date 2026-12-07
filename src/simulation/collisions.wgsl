@@ -41,6 +41,8 @@ struct Counters {
     shockwave_cursor: atomic<u32>,
     shockwaves_this_step: atomic<u32>,
     stellar_impacts: atomic<u32>,
+    merger_wave_cursor: atomic<u32>,
+    merger_waves_this_step: atomic<u32>,
 }
 
 struct Impact {
@@ -86,7 +88,6 @@ const FLYBY_STRENGTH = 0.12;
 const NEAR_RADIUS = 0.0065;
 const SPARK_TIME = 0.085;
 const IMPACT_TIME = 0.22;
-const SHOCKWAVE_TIME = 1.4;
 const SHOCKWAVES_PER_STEP = 4u;
 const THIRD_STAR_CHANCE = 0.25;
 const SHATTER_SPEED_RATIO = 2.0;
@@ -210,25 +211,39 @@ fn interaction_rank(a: Motion, b: Motion, first: u32, second: u32) -> u32 {
     return FLYBY_BIT | rank;
 }
 
-fn flash(position: vec3<f32>) {
+fn flash_with_stamp(position: vec3<f32>, stamp: f32) {
     let slot = atomicAdd(&counters.flash_count, 1u);
     if slot < p.flashes_per_step {
         let page = counters.step_index % p.flash_pages;
         let offset = p.probe_count + page * p.flashes_per_step;
-        lights[offset + slot] = vec4(position, 1.0);
+        lights[offset + slot] = vec4(position, stamp);
     }
 }
 
-fn supernova_flash(position: vec3<f32>) {
-    flash(position);
+fn flash(position: vec3<f32>) {
+    flash_with_stamp(position, 1.0);
+}
+
+fn supernova_flash(position: vec3<f32>, pressure_driven: bool) {
+    flash_with_stamp(position, select(1.0, GREEN_FLASH_OFFSET + 1.0, pressure_driven));
     let first_wave = p.probe_count + p.flash_pages * p.flashes_per_step;
-    let capacity = arrayLength(&lights) - first_wave;
+    let capacity = arrayLength(&lights) - CARTESIAN_MERGER_SLOTS - first_wave;
     let ordinal = atomicAdd(&counters.shockwaves_this_step, 1u);
     // Cap writes below ring capacity, so simultaneous explosions never write
     // the same slot. The oldest visual effect is replaced when the ring wraps.
     if ordinal >= min(SHOCKWAVES_PER_STEP, capacity) { return; }
     let slot = atomicAdd(&counters.shockwave_cursor, 1u) % capacity;
-    lights[first_wave + slot] = vec4(position, -1.0);
+    let kind = select(SUPERNOVA_WAVE, PRESSURE_WAVE, pressure_driven);
+    lights[first_wave + slot] = vec4(position, wave_stamp(kind, 1.0));
+}
+
+fn merger_wave(position: vec3<f32>, neutron_involved: bool) {
+    let ordinal = atomicAdd(&counters.merger_waves_this_step, 1u);
+    if ordinal >= SHOCKWAVES_PER_STEP { return; }
+    let first_wave = arrayLength(&lights) - CARTESIAN_MERGER_SLOTS;
+    let slot = atomicAdd(&counters.merger_wave_cursor, 1u) % CARTESIAN_MERGER_SLOTS;
+    let kind = select(HOLE_MERGER_WAVE, NEUTRON_MERGER_WAVE, neutron_involved);
+    lights[first_wave + slot] = vec4(position, wave_stamp(kind, 1.0));
 }
 
 fn contact_normal(delta: vec3<f32>, relative: vec3<f32>) -> vec3<f32> {
@@ -518,6 +533,13 @@ fn coalesce(first: u32, second: u32, impact: Impact) -> u32 {
         let pending_a = select(0u, a.burst_pending, a.kind == BLACK_HOLE);
         let pending_b = select(0u, b.burst_pending, b.kind == BLACK_HOLE);
         survivor.burst_pending = max(max(pending_a, pending_b), select(0u, BURST_JUST_ARMED, crossed));
+    }
+    if survivor.kind == BURNING && survivor.activity > 0.0 &&
+        (pressure_collapse_pending(a) || pressure_collapse_pending(b)) {
+        survivor.burst_pending = PRESSURE_COLLAPSE_PENDING;
+    }
+    if (a.kind == BLACK_HOLE || a.kind == NEUTRON) && (b.kind == BLACK_HOLE || b.kind == NEUTRON) {
+        merger_wave(impact.center, a.kind == NEUTRON || b.kind == NEUTRON);
     }
     return merge(first, second, survivor);
 }
@@ -888,13 +910,14 @@ fn update_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     if index >= arrayLength(&lights) { return; }
     let light = lights[index];
     if light.w < 0.0 {
-        lights[index].w = min(0.0, light.w + p.dt / SHOCKWAVE_TIME);
+        lights[index].w = wave_stamp(wave_kind(light.w), wave_life(light.w) - p.dt / WAVE_TIME);
         return;
     }
     let probe_slot = index < p.probe_count;
     let duration = select(IMPACT_TIME, SPARK_TIME, probe_slot);
-    let life = max(0.0, light.w - p.dt / duration);
-    lights[index] = vec4(light.xyz, life);
+    let offset = select(0.0, GREEN_FLASH_OFFSET, light.w > GREEN_FLASH_OFFSET);
+    let life = max(0.0, light.w - offset - p.dt / duration);
+    lights[index] = vec4(light.xyz, select(0.0, offset + life, life > 0.0));
     if life > 0.0 || !probe_slot { return; }
 
     let probe_index = index * p.spark_stride;

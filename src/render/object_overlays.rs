@@ -48,12 +48,12 @@ impl ObjectOverlays {
                 wgpu::BindGroupEntry { binding: 2, resource: bodies.as_entire_binding() },
             ],
         });
-        let mut modules = vec![CAMERA_SHADER, SPIN_SHADER, MAGNETIC_SHADER, include_str!("object_overlays.wgsl")];
+        let mut modules = vec![CAMERA_SHADER, super::EFFECTS_SHADER, SPIN_SHADER, MAGNETIC_SHADER, include_str!("object_overlays.wgsl")];
         modules.extend_from_slice(geometry);
         let shader = body_shader(device, "Object overlays", &modules);
         let pipeline = pipeline(
             device, &shader, &layout, HDR_FORMAT, Some(wgpu::BlendState::ALPHA_BLENDING),
-            "fs", wgpu::PrimitiveTopology::LineList,
+            ("vs", "fs"), wgpu::PrimitiveTopology::LineList,
         );
         Self { pipeline, group, velocity: false, spin: false, magnetic: false }
     }

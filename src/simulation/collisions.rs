@@ -8,6 +8,8 @@ const FLASHES_PER_STEP: u32 = 512;
 // Keep each page alive for the full 0.22 s impact effect at 30 physics steps/s.
 const FLASH_PAGES: u32 = 8;
 const SHOCKWAVE_SLOTS: u32 = 16;
+// Matches CARTESIAN_MERGER_SLOTS in render/effects.wgsl.
+pub(super) const MERGER_SLOTS: u32 = 16;
 // Matches the fixed prefix of Grid in collision_grid.wgsl.
 const COARSE_BUCKETS: u32 = 65_536;
 const STATS_OFFSET: u64 = 20;
@@ -189,7 +191,7 @@ impl Collisions {
         assert!((capacity as usize) < super::BODY_SLOT_LIMIT, "Body slots exceed packed collision capacity");
         let bucket_count = capacity.next_power_of_two();
         let probe_count = capacity.div_ceil(SPARK_STRIDE);
-        let light_count = probe_count + FLASHES_PER_STEP * FLASH_PAGES + SHOCKWAVE_SLOTS;
+        let light_count = probe_count + FLASHES_PER_STEP * FLASH_PAGES + SHOCKWAVE_SLOTS + MERGER_SLOTS;
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Collision parameters"),
             contents: bytemuck::bytes_of(&Params {
@@ -217,6 +219,7 @@ impl Collisions {
             contents: bytemuck::cast_slice(&[
                 0, 0, 0, 0, 0, initial_stats.stars, initial_stats.black_holes, initial_stats.resolved,
                 initial_stats.neutron_stars, initial_stats.gas_clouds, initial_stats.star_particles, 0, 0, 0, 0, 0, 0, 0,
+                0, 0,
             ]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
@@ -227,7 +230,7 @@ impl Collisions {
         let entries = storage("Collision grid entries", u64::from(capacity) * 16, wgpu::BufferUsages::empty());
         let choices = storage("Contact choice and gas environment", u64::from(capacity) * 12, wgpu::BufferUsages::empty());
         let vacant = storage("Vacant and exhausted body slot lists", u64::from(capacity) * 8, wgpu::BufferUsages::empty());
-        let lights = storage("Transient lights and supernova shockwaves", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
+        let lights = storage("Transient lights and waves", u64::from(light_count) * 16, wgpu::BufferUsages::COPY_SRC);
         let buffers = [&params, bodies, motion, &buckets, &entries, &choices, &vacant, &counters, &lights];
         let entries = std::array::from_fn::<_, 9, _>(|index| wgpu::BindGroupLayoutEntry {
             binding: index as u32,
@@ -249,7 +252,7 @@ impl Collisions {
         let index_bits = format!("const INDEX_BITS = {}u;", super::COLLISION_INDEX_BITS);
         let module = body_shader(
             device, "Stellar collisions and jets", &[
-                &index_bits, super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("collisions.wgsl"),
+                &index_bits, super::SPIN_SHADER, super::MAGNETIC_SHADER, include_str!("../render/effects.wgsl"), include_str!("collisions.wgsl"),
                 include_str!("contact_energy.wgsl"), include_str!("stellar_fragments.wgsl"), include_str!("stellar_impact_burst.wgsl"),
                 include_str!("collision_grid.wgsl"), include_str!("gas_settling.wgsl"), include_str!("jets.wgsl"),
                 include_str!("stellar.wgsl"), include_str!("black_hole_burst.wgsl"),

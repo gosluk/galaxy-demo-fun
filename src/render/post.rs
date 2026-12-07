@@ -6,6 +6,7 @@ pub(super) struct PostProcess {
     tone: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     scene: wgpu::TextureView,
+    ripples: wgpu::TextureView,
     inputs: wgpu::BindGroup,
 }
 
@@ -14,33 +15,37 @@ impl PostProcess {
         device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, hud: &wgpu::TextureView,
     ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Tone mapping inputs"), entries: &[texture(0), texture(1)],
+            label: Some("Tone mapping inputs"), entries: &[texture(0), texture(1), texture(2)],
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("tonemap.wgsl"));
-        let tone = pipeline(device, &shader, &layout, config.format, None, "fs", wgpu::PrimitiveTopology::TriangleList);
-        let (scene, inputs) = Self::targets(device, config, hud, &layout);
-        Self { tone, layout, scene, inputs }
+        let tone = pipeline(device, &shader, &layout, config.format, None, ("vs", "fs"), wgpu::PrimitiveTopology::TriangleList);
+        let (scene, ripples, inputs) = Self::targets(device, config, hud, &layout);
+        Self { tone, layout, scene, ripples, inputs }
     }
 
     fn targets(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, hud: &wgpu::TextureView,
-        layout: &wgpu::BindGroupLayout) -> (wgpu::TextureView, wgpu::BindGroup) {
+        layout: &wgpu::BindGroupLayout) -> (wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup) {
         let scene = target(device, "HDR starlight", config.width, config.height);
+        let ripples = target(device, "Merger displacement and tint", config.width, config.height);
         let inputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Scene and HUD"), layout, entries: &[
+            label: Some("Scene, HUD and merger ripples"), layout, entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(hud) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ripples) },
             ],
         });
-        (scene, inputs)
+        (scene, ripples, inputs)
     }
 
     pub(super) fn resize(
         &mut self, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, hud: &wgpu::TextureView,
     ) {
-        (self.scene, self.inputs) = Self::targets(device, config, hud, &self.layout);
+        (self.scene, self.ripples, self.inputs) = Self::targets(device, config, hud, &self.layout);
     }
 
     pub(super) fn scene(&self) -> &wgpu::TextureView { &self.scene }
+
+    pub(super) fn ripples(&self) -> &wgpu::TextureView { &self.ripples }
 
     pub(super) fn render(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
         draw(encoder, "Tone mapping and HUD", output, &self.tone, &self.inputs);

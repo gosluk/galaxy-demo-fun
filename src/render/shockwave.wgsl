@@ -2,15 +2,13 @@
 // Keep the expanding shell compact so explosions do not wash across the scene.
 const SUPERNOVA_VISUAL_SCALE: f32 = 0.25;
 
-fn shockwave_radius(life: f32) -> f32 {
+fn shockwave_radius(life: f32, pressure_driven: bool) -> f32 {
     let age = 1.0 - life;
+    if pressure_driven { return LOCAL_EFFECT_RADIUS * (0.006 + age * (0.24 + 0.754 * age)); }
     return SUPERNOVA_VISUAL_SCALE * (0.025 + age * (8.0 + 56.0 * age));
 }
 
-fn shockwave_vertex(vertex: u32, light: vec4<f32>) -> VertexOut {
-    let center = light.xyz;
-    let life = -light.w;
-    let radius = shockwave_radius(life);
+fn wave_vertex(vertex: u32, center: vec3<f32>, radius: f32, life: f32, kind: u32) -> VertexOut {
     if center.z + radius <= BODY_NEAR_PLANE { return hidden(); }
 
     var lo = vec2(-1.0);
@@ -27,19 +25,19 @@ fn shockwave_vertex(vertex: u32, light: vec4<f32>) -> VertexOut {
     let corner = vec2(f32(vertex & 1u), f32(vertex >> 1u));
     let clip = mix(lo, hi, corner);
     return VertexOut(vec4(clip.x, -clip.y, 0.0, 1.0),
-        clip / p.clip_per_unit, center, SHOCKWAVE, life);
+        clip / p.clip_per_unit, center, kind, life);
 }
 
 fn visible_chord(midpoint: f32, half_length: f32, near: f32) -> f32 {
     return max(0.0, midpoint + half_length - max(near, midpoint - half_length));
 }
 
-fn shockwave_radiance(view_plane: vec2<f32>, center: vec3<f32>, life: f32) -> vec3<f32> {
+fn shockwave_opacity(view_plane: vec2<f32>, center: vec3<f32>, life: f32, pressure_driven: bool) -> f32 {
     let ray = normalize(vec3(view_plane, 1.0));
-    let radius = shockwave_radius(life);
+    let radius = shockwave_radius(life, pressure_driven);
     let perpendicular = cross(center, ray);
     let miss_sq = dot(perpendicular, perpendicular);
-    if miss_sq >= radius * radius { return vec3(0.0); }
+    if miss_sq >= radius * radius { return 0.0; }
 
     // Subtract the hollow interior from the ray's path through the sphere.
     // The longer path at grazing angles naturally gives a brighter rim.
@@ -49,5 +47,5 @@ fn shockwave_radiance(view_plane: vec2<f32>, center: vec3<f32>, life: f32) -> ve
     let outer = visible_chord(midpoint, sqrt(radius * radius - miss_sq), near);
     let inner = visible_chord(midpoint, sqrt(max(0.0, inner_radius * inner_radius - miss_sq)), near);
     let opacity = clamp(2.2 * (outer - inner) / radius, 0.0, 1.0);
-    return vec3(0.28, 0.58, 1.0) * (opacity * life * life);
+    return opacity * life * life;
 }

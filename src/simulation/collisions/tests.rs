@@ -182,7 +182,12 @@ fn gpu_resolves_swept_collisions_and_conserves_mass_and_both_momenta() {
         assert_conserved(&capture, &captured, 1, rules.reference_mass);
         assert_eq!((captured[0].kind, captured[0].appearance), (BLACK_HOLE, [0.0; 4]));
         assert!(captured[0].velocity_radius[3] < hole.velocity_radius[3]);
-        assert!(light.iter().all(|l| l[3] == 0.0));
+        let events: Vec<_> = light.iter().filter(|l| l[3] != 0.0).map(|l| l[3]).collect();
+        if intruder.kind == BLACK_HOLE {
+            assert_eq!(events, [-5.0]);
+        } else {
+            assert!(events.is_empty());
+        }
     }
 
     let contested = [
@@ -319,7 +324,8 @@ fn gpu_black_hole_contacts_only_merge_even_at_jetting_masses() {
             let (output, lights) = step(&device, &queue, &input, rules, 1);
             assert_conserved(&input, &output, 1, rules.reference_mass);
             assert!(output[4].velocity_radius[3] < 0.0);
-            assert!(lights.iter().all(|light| light[3] == 0.0));
+            assert_eq!(lights.iter().filter(|light| light[3] == -5.0).count(), usize::from(intruder.kind == BLACK_HOLE));
+            assert!(lights.iter().all(|light| light[3] == 0.0 || light[3] == -5.0));
         }
     }
 }
